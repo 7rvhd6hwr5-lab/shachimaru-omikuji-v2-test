@@ -23,12 +23,8 @@ from pathlib import Path
 licenses=LicenseStore(ROOT/'v2_licenses.db',int(os.environ['OWNER_ID']))
 with db:
  db.execute('CREATE TABLE IF NOT EXISTS v2_settings(guild INTEGER PRIMARY KEY, character TEXT NOT NULL)')
-content=json.loads(Path(__file__).with_name('fortunes.json').read_text())
-FIELDS=['総合運','恋愛運','金運','仕事運','健康運','推し運','ガチャ運']
-BANK=[['小さな一歩が吉。','波に乗れ。調子には乗るな。','今日は無理せず進もう。'],['素直な言葉が縁を結ぶ。','返信を急かさないこと。','まずは自分を大切に。'],['財布の中身を確認せよ。','衝動買いは明日まで待て。','小さな節約が実る。'],['一つずつ片付けよう。','努力が実る。仕事も増える。','休憩も仕事のうち。'],['睡眠を大切に。','夜更かしはほどほどに。','水分を忘れずに。'],['推しとのご縁あり。','無理のない応援が吉。','コメント一つにも価値あり。'],['物欲センサーに注意。','深追いせず楽しもう。','運試しはほどほどに。']]
-COLORS=['水色','白','黒','金色','紺','桃色','緑','紫','橙','銀']
-ITEMS=['しゃもじ','おにぎり','湯のみ','ハンカチ','靴下','メモ帳','傘','マグカップ','時計','枕']
-ORACLES=['米を食え。大抵の悩みは空腹が原因である。','焦らず、自分の波に乗れ。','今日は早く寝よ。明日の自分が感謝する。','冷蔵庫の奥を確認せよ。','小さな幸せを見逃すな。']
+from fortune_content import FortuneContent, recent_results, result_text
+content=FortuneContent()
 
 def character(guild):
  row=db.execute('SELECT character FROM v2_settings WHERE guild=?',(guild,)).fetchone()
@@ -37,16 +33,11 @@ from extension_store import ExtensionStore
 extensions=ExtensionStore(db)
 from stats_store import StatsStore
 stats=StatsStore(db)
-def draw(guild, forced=None):
- char=character(guild); rank=forced or choose_rank(); shown=extensions.names(guild,char)[int(rank[-1])-1] if rank.startswith("特殊") else rank
- base={'大大吉':5,'大吉':4,'中吉':4,'小吉':3,'吉':3,'末吉':2,'凶':2,'大凶':1,'ドンマイ！！':1,'特殊1':4,'特殊2':5,'特殊3':5}[rank]
- fields=[]
- for f,b in zip(FIELDS,BANK):
-  n=0 if rank=='ドンマイ！！' else max(1,min(5,base+random.choice([-1,0,0,1])))
-  entries=content.get('fields',{}).get(f,{}).get(str(n),[]) if char=='シャチ' else []
-  tone=random.choice(['serious','humor']); pool=[e['text'] for e in entries if e['tone']==tone]
-  fields.append((f,n,random.choice(pool or b)))
- return {'rank':shown,'rank_key':rank,'character':char,'fields':fields,'color':random.choice(COLORS),'item':random.choice(ITEMS),'oracle':random.choice(ORACLES) if char=='シャチ' else '自分のペースを大切に。'}
+def draw(guild, forced=None, request_row=None):
+ char=character(guild)
+ recent=recent_results(db,queue.db,guild,request_row['requester'],request_row['id'],char) if request_row is not None else ()
+ return content.draw(char,extensions.names(guild,char),forced,recent)
+
 def header(r):
  return render_header(r,{'シャチ':'シャチ丸'}.get(r.get('character','シャチ'),r.get('character','シャチ')))
 intents=discord.Intents.default()
@@ -97,7 +88,7 @@ class SkipView(discord.ui.View):
 async def drain(guild, channel=None):
  async with locks.setdefault(guild,asyncio.Lock()):
   while licenses.active(guild):
-   row=queue.claim(guild,lambda _:draw(guild))
+   row=queue.claim(guild,lambda request_row:draw(guild,request_row=request_row))
    if not row: return
    r=json.loads(row['result']); qid=row['id']
    with db:
@@ -125,7 +116,7 @@ async def drain(guild, channel=None):
     else:
      latest=[m async for m in target.history(limit=1)]
      delivery.attempt(qid,latest[0].id if latest else target.id)
-     msg=await target.send('⛩️ おみくじ抽選中…\n'+marker,allowed_mentions=discord.AllowedMentions.none())
+     msg=await target.send('⛩️ '+r.get('start_line','おみくじ抽選中…')+'\n'+marker,allowed_mentions=discord.AllowedMentions.none())
     delivery.record(qid,msg.id)
    if not any(e.footer.text==marker for e in msg.embeds):
     with skip_gate.session(guild,qid,row['requester']) as event:
@@ -136,7 +127,7 @@ async def drain(guild, channel=None):
       await skip_gate.wait(event,seconds)
      finally:
       view.stop()
-   e=discord.Embed(title='御神籤 '+r['rank'],description=f"{row['subject']} さん / #{num}")
+   e=discord.Embed(title='御神籤 '+r['rank'],description=f"{row['subject']} さん / #{num}"+('\n'+result_text(r) if result_text(r) else ''))
    for f,n,t in r['fields']: e.add_field(name=f+' '+'★'*n+'☆'*(5-n),value=t,inline=False)
    e.add_field(name='ラッキーカラー',value=r['color']); e.add_field(name='ラッキーアイテム',value=r['item']); e.add_field(name='お告げ',value=r['oracle'],inline=False)
    e.set_footer(text=marker)

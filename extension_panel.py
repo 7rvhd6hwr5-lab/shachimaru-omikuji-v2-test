@@ -1,6 +1,7 @@
 from animation import select as select_animation
 import asyncio,json,discord
 from fortune_rules import SPECIAL,RANKS
+from fortune_content import result_text
 
 def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats):
  header_locks={}
@@ -93,7 +94,7 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
     try: asset, seconds=select_animation(r["character"],r["rank_key"],animation)
     except ValueError as e: return await j.followup.send(str(e),ephemeral=True)
     png=await asyncio.to_thread(header,r)
-    await j.followup.send(f'TEST / {r["rank"]} / {seconds}秒',files=[discord.File(asset,filename="TEST.gif"),discord.File(png,filename="TEST.png")],ephemeral=True)
+    await j.followup.send(f'TEST / {r["rank"]} / {seconds}秒\n{r.get("start_line", "")}\n{result_text(r)}',files=[discord.File(asset,filename="TEST.gif"),discord.File(png,filename="TEST.png")],ephemeral=True)
    await i.response.send_modal(Modal('テスト抽選',['結果（ランダムまたは内部ランク名）','演出（通常・昇格・復活・ランダム）'],run))
  with queue.db: queue.db.execute('CREATE TABLE IF NOT EXISTS v2_proxy_links(queue_id INTEGER PRIMARY KEY,proxy_id TEXT,member INTEGER)')
  @bot.tree.command(name='拡張管理',description='代理抽選・素材・キャラクター・テスト')
