@@ -19,6 +19,8 @@ class DiscordChannels:
  def overwrites(self,g,k):
   guild=self.guild(g); private=k=='admin'
   ow={guild.default_role:discord.PermissionOverwrite(view_channel=not private,send_messages=False,send_messages_in_threads=False,create_public_threads=False,create_private_threads=False),guild.me:discord.PermissionOverwrite(view_channel=True,send_messages=True,embed_links=True,attach_files=True,read_message_history=True,manage_messages=True)}
+  if k=='draw' and hasattr(discord.Permissions,'pin_messages'):
+   ow[guild.me].pin_messages=True
   if private:
    row=self.licenses.get(g); role=guild.get_role(int(row[2])) if row and row[2] else None
    if role and role!=guild.default_role: ow[role]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=False)

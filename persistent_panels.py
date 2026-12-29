@@ -21,9 +21,9 @@ class Panels:
   return ('⛩️ **おみくじ処**' if k=='draw' else '⚙️ **おみくじ管理本部**')+f'\n受付：{"受付中" if accepting else "停止中"} / 承認制：{"ON" if approval else "OFF"}\n待機：{len(rows)}件 / 承認待ち：{sum(r["state"]=="pending" for r in rows)}件\n抽選中：{active[0] if active else "なし"}\nキャラクター：{self.character(g)}'
  def view(self,k):
   v=discord.ui.View(timeout=None)
-  options={'draw':[('おみくじを引く','request'),('待機状況','waiting'),('申請取消','cancel')],'admin':[('先頭承認','first'),('一括承認','all'),('受付停止・再開','accepting'),('認証制切替','approval'),('待機列管理','legacy_admin'),('拡張管理','legacy_extension'),('投稿予約解除','release')],'history':[('自分の履歴','own'),('最新の抽選','latest'),('履歴検索','search'),('履歴画像を公開','replay'),('自分の戦績','stats'),('サーバー戦績','server')]}[k]
+  options={'draw':[('回す','request'),('予約する','reserve'),('待機状況','waiting'),('申請取消','cancel')],'admin':[('先頭承認','first'),('一括承認','all'),('受付停止・再開','accepting'),('認証制切替','approval'),('待機列管理','legacy_admin'),('拡張管理','legacy_extension'),('投稿予約解除','release')],'history':[('自分の履歴','own'),('最新の抽選','latest'),('履歴検索','search'),('履歴画像を公開','replay'),('自分の戦績','stats'),('サーバー戦績','server')]}[k]
   for label,a in options:
-   b=discord.ui.Button(label=label,custom_id=f'v26:{k}:{a}')
+   b=discord.ui.Button(label=label,custom_id=f'v26:{k}:{a}',style=discord.ButtonStyle.success if a=='request' else discord.ButtonStyle.primary if a=='reserve' else discord.ButtonStyle.secondary)
    async def cb(i,action=a): await self.action(i,k,action)
    b.callback=cb; v.add_item(b)
   return v
@@ -60,7 +60,14 @@ class Panels:
      if previous is not None:
       try: await previous.delete()
       except discord.NotFound: pass
-    elif msg.content!=panel_content(self.text(g,k),msg.content): await msg.edit(content=panel_content(self.text(g,k),msg.content),view=self.view(k),allowed_mentions=discord.AllowedMentions.none())
+    else:
+     view=self.view(k)
+     expected=[(b.custom_id,b.label,b.style) for b in view.children]
+     actual=[(getattr(b,'custom_id',None),getattr(b,'label',None),getattr(b,'style',None)) for r in msg.components for b in r.children]
+     if msg.content!=panel_content(self.text(g,k),msg.content) or actual!=expected: await msg.edit(content=panel_content(self.text(g,k),msg.content),view=view,allowed_mentions=discord.AllowedMentions.none())
+    if k=='draw' and not msg.pinned and self.licenses.active(g):
+     try: await msg.pin(reason='おみくじ操作パネル')
+     except discord.HTTPException: logging.warning('おみくじパネルのピン留め失敗 guild=%s',g,exc_info=True)
  def start(self,g,ch):
   async def run():
    try: await self.drain(g,ch); await self.ensure(g)
@@ -76,14 +83,14 @@ class Panels:
   g=i.guild_id
   async def reply(s): await i.response.send_message(s,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
   if not i.guild or not i.message or not self.core.allowed(g,k,i.channel_id,i.message.id,i.user.id,i.guild.owner_id,[r.id for r in getattr(i.user,'roles',[])]): return await reply('操作権限がありません。')
-  if a=='request':
+  if a in ('request','reserve'):
    accepting,approval=self.core.settings(g)
    if not accepting: return await reply('受付停止中です。')
    isadmin=self.licenses.is_admin(i.user.id,g,i.guild.owner_id,[r.id for r in i.user.roles])
    try: q=self.queue.submit(g,i.user.id,i.user.display_name,None if isadmin else 1)
    except ValueError: return await reply('同時申請上限です。')
    if not approval: self.delivery.approve(g,q,i.channel_id)
-   await reply(f'申請 #{q}'+('：承認待ち' if approval else '：受付完了'))
+   await reply(('予約' if a=='reserve' else '抽選申請')+f' #{q}'+('：承認待ち' if approval else '：受付完了'))
    if not approval: self.start(g,i.channel)
   elif a=='waiting':
    rows=self.queue.waiting(g); own=[str(n+1) for n,r in enumerate(rows) if r['requester']==i.user.id]
