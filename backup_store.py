@@ -1,4 +1,5 @@
 """Encrypted SQLite snapshots. Restore to staging only; stop bot before replacing live DB."""
+from contextlib import closing
 import sqlite3, tempfile, os, time
 from pathlib import Path
 from cryptography.fernet import Fernet
@@ -15,7 +16,7 @@ class BackupStore:
         self.check_owner(actor)
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/'snapshot.sqlite'
-            with sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True) as src, sqlite3.connect(p) as dst:
+            with closing(sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True)) as src, src, closing(sqlite3.connect(p)) as dst, dst:
                 src.backup(dst)
                 if dst.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                     raise ValueError('DB integrity check failed')
@@ -29,7 +30,7 @@ class BackupStore:
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)/'restore.sqlite'
             p.write_bytes(raw)
-            with sqlite3.connect(p.as_uri()+'?mode=ro', uri=True) as db:
+            with closing(sqlite3.connect(p.as_uri()+'?mode=ro', uri=True)) as db, db:
                 if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
                     raise ValueError('DB integrity check failed')
             with dest.open('xb') as f:

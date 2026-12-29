@@ -1,13 +1,17 @@
 """Transparent header renderer and guild-scoped distribution state. Caller authorizes operations."""
 import io, os, math, sqlite3, json
+from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont
 FIELDS=['総合運','恋愛運','金運','仕事運','健康運','推し運','ガチャ運']
 def header(r, character='シャチ丸', font_path=None):
     im=Image.new('RGBA',(1125,480)); d=ImageDraw.Draw(im)
     path=font_path or os.getenv('FONT_PATH','/usr/local/share/fonts/MochiyPopOne-Regular.ttf')
+    @lru_cache(maxsize=32)
+    def load_font(sz):
+        return ImageFont.truetype(path,sz,index=int(os.getenv('FONT_INDEX','0')))
     def put(s,x,y,w,h,size,center=False):
         for sz in range(size,9,-1):
-            font=ImageFont.truetype(path,sz,index=int(os.getenv('FONT_INDEX','0')))
+            font=load_font(sz)
             lines=[]
             for p in str(s).split('\n'):
                 line=''

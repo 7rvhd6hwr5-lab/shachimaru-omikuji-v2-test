@@ -1,4 +1,5 @@
 """Offline migration. Stop the bot first; never run against a live writer."""
+from contextlib import closing
 import argparse, json, sqlite3
 from pathlib import Path
 
@@ -8,7 +9,7 @@ def migrate(source, destination):
     if source.resolve() == destination.resolve(): raise ValueError('Use a separate destination')
     with destination.open('xb'): pass
     try:
-        with sqlite3.connect(source.resolve().as_uri()+'?mode=ro', uri=True) as src, sqlite3.connect(destination) as db:
+        with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro', uri=True)) as src, closing(sqlite3.connect(destination)) as db, db:
             src.backup(db)
             db.execute('BEGIN IMMEDIATE')
             tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}

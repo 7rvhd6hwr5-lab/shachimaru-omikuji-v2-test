@@ -1,4 +1,5 @@
 import asyncio, io, logging, os, datetime
+from backup_async import snapshot
 import discord
 from backup_bundle import Bundle, DAY
 from backup_policy import private_channel, backup_message, cutoff, MARK
@@ -21,7 +22,7 @@ def install(bot,root,owner):
     if backup_message(m,bot.user.id):
      latest=(now-m.created_at).total_seconds(); break
    if latest is None or latest>=DAY:
-    data=await asyncio.to_thread(bundle.snapshot,owner)
+    data=await snapshot(bundle,owner)
     ch=await channel()
     await ch.send(MARK,file=discord.File(io.BytesIO(data),filename='omikuji.enc'))
    # Retention sweep is paginated and limited to once per day, not every tick.

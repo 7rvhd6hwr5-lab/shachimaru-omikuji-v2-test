@@ -26,6 +26,7 @@ with db:
  db.execute('CREATE TABLE IF NOT EXISTS v2_settings(guild INTEGER PRIMARY KEY, character TEXT NOT NULL)')
 from fortune_content import FortuneContent, recent_results, result_text
 from result_image import render_result
+from image_worker import render_image
 content=FortuneContent()
 
 def character(guild):
@@ -64,7 +65,9 @@ async def export(i,num):
  try:
   row=db.execute('SELECT * FROM draws WHERE id=? AND guild=?',(num,i.guild_id)).fetchone()
   if not row: return await i.followup.send('履歴がありません。',ephemeral=True)
-  ch=await vault(i.guild); png=await asyncio.to_thread(header,json.loads(row['result']))
+  ch=await vault(i.guild); png=await render_image(header,json.loads(row['result']))
+  if not admin(i) or not licenses.active(i.guild_id):
+   png.close(); return await i.followup.send('権限なし',ephemeral=True)
   await ch.send(f'抽選番号 #{num} / {row["name"]}',file=discord.File(png,filename=f'omikuji_{num}.png'),allowed_mentions=discord.AllowedMentions.none())
   extensions.status(i.guild_id,num,'generated')
   await i.followup.send('保管庫に投稿しました。',ephemeral=True)
@@ -91,10 +94,13 @@ class SkipView(discord.ui.View):
    else:
     await i.response.send_message('操作権限がないか、演出が終了しています。',ephemeral=True)
   b.callback=callback; self.add_item(b)
-async def drain(guild, channel=None):
+async def drain(guild, channel=None, recovery_only=False):
  async with locks.setdefault(guild,asyncio.Lock()):
   while licenses.active(guild):
-   row=queue.claim(guild,lambda request_row:draw(guild,request_row=request_row))
+   if recovery_only:
+    row=queue.db.execute("SELECT * FROM v2_queue WHERE guild=? AND state='active'",(guild,)).fetchone()
+   else:
+    row=queue.claim(guild,lambda request_row:draw(guild,request_row=request_row))
    if not row: return
    r=json.loads(row['result']); qid=row['id']
    with db:
@@ -120,6 +126,7 @@ async def drain(guild, channel=None):
      if msg is None: raise RuntimeError('送信結果不明。重複防止のため停止しました。')
     else:
      latest=[m async for m in target.history(limit=1)]
+     if not licenses.active(guild): return
      delivery.attempt(qid,latest[0].id if latest else target.id)
      msg=await target.send('⛩️ おみくじ抽選中…',view=PendingView(guild,qid),allowed_mentions=discord.AllowedMentions.none())
     delivery.record(qid,msg.id)
@@ -128,13 +135,16 @@ async def drain(guild, channel=None):
     with skip_gate.session(guild,qid,row['requester']) as event:
      view=SkipView(guild,qid)
      try:
+      if not licenses.active(guild): return
       asset, seconds = select_animation(r["character"],r["rank_key"])
       await msg.edit(content='⛩️ おみくじ抽選中…',view=view,attachments=[discord.File(asset,filename="omikuji.gif")])
       await skip_gate.wait(event,seconds)
      finally:
       view.stop()
    if not is_final(msg,guild,qid,num,bot.user.id):
-    png=await asyncio.to_thread(render_result,r,row['subject'],num)
+    png=await render_image(render_result,r,row['subject'],num)
+    if not licenses.active(guild):
+     png.close(); return
     filename=f'result_{num}.png'
     e=discord.Embed(title='御神籤 結果')
     e.set_image(url=f'attachment://{filename}')
@@ -142,6 +152,7 @@ async def drain(guild, channel=None):
    proxy=queue.db.execute("SELECT proxy_id,member FROM v2_proxy_links WHERE queue_id=?",(qid,)).fetchone()
    with db: stats.record(guild,num,row["requester"],r,proxy)
    queue.finish(guild,qid)
+   if recovery_only: return
 @bot.tree.command(name='おみくじ',description='抽選を申請する')
 @discord.app_commands.guild_only()
 async def request(i:discord.Interaction):
@@ -152,6 +163,7 @@ async def request(i:discord.Interaction):
 @bot.tree.command(name='待機状況',description='抽選待機列を確認する')
 @discord.app_commands.guild_only()
 async def waiting(i:discord.Interaction):
+ if not licenses.active(i.guild_id): return await i.response.send_message('未認証または期限切れです。',ephemeral=True)
  rows=queue.waiting(i.guild_id)
  await i.response.send_message(('\n'.join(f"#{r['id']} {r['subject']} {r['state']}" for r in rows)[:1900] or '待機なし'),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 @bot.tree.command(name='抽選承認',description='管理者専用：番号0で一括承認')
@@ -162,9 +174,24 @@ async def approve_queue(i:discord.Interaction,番号:int=0):
  await i.response.send_message(f'{n}件承認。確定済み抽選も再開します。',ephemeral=True)
  try: await drain(i.guild_id,i.channel)
  except Exception: logging.exception('queue drain'); await i.followup.send('抽選中断。再度抽選承認を実行してください。',ephemeral=True)
+@bot.tree.command(name='抽選復旧',description='管理者専用：確定済み抽選を再開（再抽選なし）')
+@discord.app_commands.guild_only()
+async def retry_draw(i:discord.Interaction):
+ if not admin(i) or not licenses.active(i.guild_id): return await i.response.send_message('権限なし',ephemeral=True)
+ await i.response.defer(ephemeral=True)
+ if locks.setdefault(i.guild_id,asyncio.Lock()).locked(): return await i.followup.send('抽選処理中です。',ephemeral=True)
+ row=queue.db.execute("SELECT id FROM v2_queue WHERE guild=? AND state='active'",(i.guild_id,)).fetchone()
+ if not row: return await i.followup.send('復旧対象なし',ephemeral=True)
+ try:
+  await drain(i.guild_id,recovery_only=True)
+  await i.followup.send('復旧処理終了。待機状況を確認してください。',ephemeral=True)
+ except Exception:
+  logging.exception('manual recovery')
+  await i.followup.send('復旧停止。投稿先・閲覧権限を確認してください。送信結果不明の場合は再送しません。',ephemeral=True)
 @bot.tree.command(name='申請取消',description='自分の未実行申請を取り消す')
 @discord.app_commands.guild_only()
 async def cancel_queue(i:discord.Interaction,番号:int):
+ if not licenses.active(i.guild_id): return await i.response.send_message('未認証または期限切れです。',ephemeral=True)
  n=queue.cancel(i.guild_id,番号,i.user.id)
  await i.response.send_message('取消しました。' if n else '取消できません。',ephemeral=True)
 @bot.tree.command(name='抽選却下',description='管理者専用：申請を却下する')
@@ -185,9 +212,10 @@ async def history(i:discord.Interaction):
 @discord.app_commands.guild_only()
 async def authorize(i:discord.Interaction, 日数:int=0):
  if i.user.id!=licenses.owner_id: return await i.response.send_message('Bot所有者専用です。',ephemeral=True)
- if 日数<0: return await i.response.send_message('日数は0以上です。',ephemeral=True)
- import time
- licenses.authorize(i.user.id,i.guild_id,int(time.time())+日数*86400 if 日数 else None)
+ from license_store import expiration_from_days
+ try: expires=expiration_from_days(日数)
+ except ValueError as e: return await i.response.send_message(str(e),ephemeral=True)
+ licenses.authorize(i.user.id,i.guild_id,expires)
  await i.response.send_message('認証しました。',ephemeral=True)
 @bot.tree.command(name='キャラクター',description='キャラクターを設定')
 @discord.app_commands.guild_only()
@@ -203,8 +231,9 @@ async def recover(guild):
 async def on_ready():
  if not getattr(bot,'synced',False):
   logging.info('legacy stats migration: %s',stats.migrate_legacy(queue.db))
-  await bot.tree.sync(); bot.synced=True
+  await bot.tree.sync()
   for row in db.execute('SELECT id FROM draws'): bot.add_view(Result(row[0]))
+  bot.synced=True
  for g in bot.guilds:
   if not licenses.active(g.id): continue
   try: await vault(g)
@@ -238,4 +267,6 @@ async def server_stats(i:discord.Interaction):
  await i.response.send_message(stats.format(i.guild_id),ephemeral=True)
 from backup_panel import install as install_backup
 install_backup(bot,ROOT,licenses.owner_id)
+from lending_panel import install as install_lending
+install_lending(bot,licenses)
 if __name__=='__main__': bot.run(os.environ['DISCORD_TOKEN'])

@@ -1,4 +1,5 @@
 from result_image import render_result
+from image_worker import render_image
 from animation import select as select_animation
 import asyncio,json,discord
 from fortune_rules import SPECIAL,RANKS
@@ -8,12 +9,12 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
  header_locks={}
  def allowed(i): return admin(i) and licenses.active(i.guild_id)
  class Modal(discord.ui.Modal):
-  def __init__(self,title,labels,callback):
-   super().__init__(title=title); self.fn=callback; self.inputs=[]
+  def __init__(self,origin,title,labels,callback):
+   super().__init__(title=title); self.fn=callback; self.inputs=[]; self.guild=origin.guild_id; self.actor=origin.user.id
    for label in labels:
     x=discord.ui.TextInput(label=label,max_length=100); self.add_item(x); self.inputs.append(x)
   async def on_submit(self,i):
-   if not allowed(i): return await i.response.send_message('権限なし',ephemeral=True)
+   if i.guild_id!=self.guild or i.user.id!=self.actor or not allowed(i): return await i.response.send_message('権限なし',ephemeral=True)
    try: await self.fn(i,*[str(x.value).strip() for x in self.inputs])
    except ValueError as e: await i.response.send_message(str(e),ephemeral=True)
  class Panel(discord.ui.View):
@@ -28,10 +29,10 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
    key,name,member=store.proxy(i.guild_id,name,member,prior)
    qid=queue.submit(i.guild_id,i.user.id,name,None,proxy=(key,member))
    await i.response.send_message(f'代理申請 #{qid}：承認待ち',ephemeral=True)
-  async def proxy_name(self,i): await i.response.send_modal(Modal('代理抽選',['名前'],self.submit))
+  async def proxy_name(self,i): await i.response.send_modal(Modal(i,'代理抽選',['名前'],self.submit))
   async def proxy_prior(self,i):
    async def run(j,key): await self.submit(j,'',prior=key)
-   await i.response.send_modal(Modal('過去の代理対象',['代理ID'],run))
+   await i.response.send_modal(Modal(i,'過去の代理対象',['代理ID'],run))
   async def proxy_member(self,i):
    v=discord.ui.View(timeout=120); s=discord.ui.UserSelect(placeholder='メンバーを選択')
    async def cb(j):
@@ -45,12 +46,12 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
    async def run(j,uid):
     if not uid.isdecimal(): raise ValueError('DiscordユーザーIDを入力')
     await j.response.send_message(stats.format(j.guild_id,f'discord:{int(uid)}'),ephemeral=True)
-   await i.response.send_modal(Modal('個人戦績',['DiscordユーザーID'],run))
+   await i.response.send_modal(Modal(i,'個人戦績',['DiscordユーザーID'],run))
   async def proxy_stats(self,i):
    async def run(j,key):
     key,name,member=store.proxy(j.guild_id,'',prior=key)
     await j.response.send_message(stats.format(j.guild_id,f'discord:{member}' if member is not None else f'guest:{key}'),ephemeral=True)
-   await i.response.send_modal(Modal('代理戦績',['代理ID'],run))
+   await i.response.send_modal(Modal(i,'代理戦績',['代理ID'],run))
   async def server_stats(self,i):
    await i.response.send_message(stats.format(i.guild_id),ephemeral=True)
   async def headers(self,i):
@@ -66,13 +67,16 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
      async with header_locks.setdefault(j.guild_id,asyncio.Lock()):
       for n,r in zip(nums,rows):
        if not allowed(j): break
-       png=await asyncio.to_thread(header,json.loads(r[0])); await ch.send(f'#{n}',file=discord.File(png,filename=f'omikuji_{n}.png')); store.status(j.guild_id,n,'generated'); count+=1
+       png=await render_image(header,json.loads(r[0]))
+       if not allowed(j):
+        png.close(); break
+       await ch.send(f'#{n}',file=discord.File(png,filename=f'omikuji_{n}.png')); store.status(j.guild_id,n,'generated'); count+=1
      await j.followup.send(f'生成完了：{count}/{len(nums)}件',ephemeral=True)
     except Exception: await j.followup.send('生成または投稿に失敗。一部処理済みの可能性があります。',ephemeral=True)
-   await i.response.send_modal(Modal('ヘッダー生成',['抽選番号（カンマ区切り）'],run))
+   await i.response.send_modal(Modal(i,'ヘッダー生成',['抽選番号（カンマ区切り）'],run))
   async def issue(self,i):
    async def run(j,n): store.status(j.guild_id,int(n),'issued'); await j.response.send_message('配布済みに更新',ephemeral=True)
-   await i.response.send_modal(Modal('配布管理',['抽選番号'],run))
+   await i.response.send_modal(Modal(i,'配布管理',['抽選番号'],run))
   async def status(self,i):
    rows=db.execute("SELECT d.id,coalesce(s.status,'未生成') FROM draws d LEFT JOIN v2_header_status s ON s.guild=d.guild AND s.draw_id=d.id WHERE d.guild=? ORDER BY d.id DESC LIMIT 25",(i.guild_id,)).fetchall()
    await i.response.send_message('\n'.join(f'#{r[0]} {r[1]}' for r in rows) or 'なし',ephemeral=True)
@@ -85,7 +89,7 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
    s.callback=cb; v.add_item(s); await i.response.send_message('キャラクター選択',view=v,ephemeral=True)
   async def rename(self,i):
    async def run(j,a,b,c): store.rename(j.guild_id,character(j.guild_id),[a,b,c]); await j.response.send_message('変更しました',ephemeral=True)
-   await i.response.send_modal(Modal('特殊名変更',['特殊1','特殊2','特殊3'],run))
+   await i.response.send_modal(Modal(i,'特殊名変更',['特殊1','特殊2','特殊3'],run))
   async def reset(self,i): store.reset(i.guild_id,character(i.guild_id)); await i.response.send_message('初期化しました',ephemeral=True)
   async def test(self,i):
    async def run(j,rank,animation):
@@ -96,9 +100,11 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
     except ValueError as e: return await j.followup.send(str(e),ephemeral=True)
     await j.followup.send('TEST / 抽選中…',file=discord.File(asset,filename="TEST.gif"),ephemeral=True)
     await asyncio.sleep(seconds)
-    png=await asyncio.to_thread(render_result,r,j.user.display_name,None,True)
+    png=await render_image(render_result,r,j.user.display_name,None,True)
+    if not allowed(j):
+     png.close(); return
     await j.followup.send('TEST / 結果',file=discord.File(png,filename="TEST_result.png"),ephemeral=True)
-   await i.response.send_modal(Modal('テスト抽選',['結果（ランダムまたは内部ランク名）','演出（通常・昇格・復活・ランダム）'],run))
+   await i.response.send_modal(Modal(i,'テスト抽選',['結果（ランダムまたは内部ランク名）','演出（通常・昇格・復活・ランダム）'],run))
  with queue.db: queue.db.execute('CREATE TABLE IF NOT EXISTS v2_proxy_links(queue_id INTEGER PRIMARY KEY,proxy_id TEXT,member INTEGER)')
  @bot.tree.command(name='拡張管理',description='代理抽選・素材・キャラクター・テスト')
  @discord.app_commands.guild_only()
