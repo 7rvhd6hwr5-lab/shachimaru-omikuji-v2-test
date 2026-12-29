@@ -1,0 +1,12 @@
+"""Confirmed v2 probabilities; integer weights avoid rounding drift."""
+import random
+RANKS=('大大吉','大吉','中吉','小吉','吉','末吉','凶','大凶','ドンマイ！！','特殊1','特殊2','特殊3')
+WEIGHTS=(3,14,17,17,16,11,8,4,2,5,2,1)
+SPECIAL={'シャチ':('鯱吉','大漁吉','黄金鯱吉'),'魔王':('魔王吉','魔力覚醒吉','魔王降臨吉'),'熊A':('熊吉','蜂蜜吉','黄金熊吉'),'熊B':('我吉','超絶可愛い吉','我こそ最強吉')}
+assert sum(WEIGHTS)==100
+
+def choose_rank(rng=random):
+    return rng.choices(RANKS, weights=WEIGHTS, k=1)[0]
+
+def display_rank(rank, character):
+    return SPECIAL[character][int(rank[-1])-1] if rank.startswith('特殊') else rank
