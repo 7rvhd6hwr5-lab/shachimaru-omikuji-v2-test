@@ -6,4 +6,5 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py fortunes.json ./
 COPY animations ./animations
+RUN python generate_animations.py
 CMD ["python", "-u", "bot.py"]

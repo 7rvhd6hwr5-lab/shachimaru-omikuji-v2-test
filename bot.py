@@ -12,6 +12,7 @@ with db:
  db.execute('CREATE TABLE IF NOT EXISTS requests(message INTEGER PRIMARY KEY)')
 from queue_store import QueueStore
 from delivery_store import DeliveryStore
+from delivery_marker import pending_id, matches_delivery, is_final
 queue=QueueStore(ROOT/'v2_queue.db')
 delivery=DeliveryStore(queue.db)
 with db:
@@ -73,6 +74,10 @@ class Result(discord.ui.View):
 from animation import select as select_animation
 from skip_store import SkipGate
 skip_gate=SkipGate()
+class PendingView(discord.ui.View):
+ def __init__(self,guild,qid):
+  super().__init__(timeout=None)
+  self.add_item(discord.ui.Button(label="抽選準備中",custom_id=pending_id(guild,qid),disabled=True))
 class SkipView(discord.ui.View):
  def __init__(self,guild,qid):
   super().__init__(timeout=30)
@@ -103,35 +108,34 @@ async def drain(guild, channel=None):
     delivery.bind(qid,channel.id); dest=delivery.get(qid)
    target=bot.get_channel(dest['channel']) or await bot.fetch_channel(dest['channel'])
    if target.guild.id!=guild: raise RuntimeError('投稿先サーバー不一致')
-   marker=f'OMIKUJI:{guild}:{qid}'
    if dest['message']:
     msg=await target.fetch_message(dest['message'])
    else:
     msg=None
     if dest['attempted']:
      async for old in target.history(limit=None,after=discord.Object(id=dest['after_id']),oldest_first=True):
-      if old.author.id==bot.user.id and (marker in old.content or any(e.footer.text==marker for e in old.embeds)):
+      if matches_delivery(old,guild,qid,num,bot.user.id):
        msg=old; break
      if msg is None: raise RuntimeError('送信結果不明。重複防止のため停止しました。')
     else:
      latest=[m async for m in target.history(limit=1)]
      delivery.attempt(qid,latest[0].id if latest else target.id)
-     msg=await target.send('⛩️ '+r.get('start_line','おみくじ抽選中…')+'\n'+marker,allowed_mentions=discord.AllowedMentions.none())
+     msg=await target.send('⛩️ '+r.get('start_line','おみくじ抽選中…'),view=PendingView(guild,qid),allowed_mentions=discord.AllowedMentions.none())
     delivery.record(qid,msg.id)
-   if not any(e.footer.text==marker for e in msg.embeds):
+   if not matches_delivery(msg,guild,qid,num,bot.user.id): raise RuntimeError("投稿済みメッセージの識別に失敗しました")
+   if not is_final(msg,guild,qid,num,bot.user.id):
     with skip_gate.session(guild,qid,row['requester']) as event:
      view=SkipView(guild,qid)
      try:
       asset, seconds = select_animation(r["character"],r["rank_key"])
-      await msg.edit(view=view,attachments=[discord.File(asset,filename="omikuji.gif")])
+      await msg.edit(content='⛩️ '+r.get('start_line','おみくじ抽選中…'),view=view,attachments=[discord.File(asset,filename="omikuji.gif")])
       await skip_gate.wait(event,seconds)
      finally:
       view.stop()
    e=discord.Embed(title='御神籤 '+r['rank'],description=f"{row['subject']} さん / #{num}"+('\n'+result_text(r) if result_text(r) else ''))
    for f,n,t in r['fields']: e.add_field(name=f+' '+'★'*n+'☆'*(5-n),value=t,inline=False)
    e.add_field(name='ラッキーカラー',value=r['color']); e.add_field(name='ラッキーアイテム',value=r['item']); e.add_field(name='お告げ',value=r['oracle'],inline=False)
-   e.set_footer(text=marker)
-   if not any(x.footer.text==marker for x in msg.embeds):
+   if not is_final(msg,guild,qid,num,bot.user.id):
     await msg.edit(content=None,embed=e,view=Result(num),attachments=[],allowed_mentions=discord.AllowedMentions.none())
    proxy=queue.db.execute("SELECT proxy_id,member FROM v2_proxy_links WHERE queue_id=?",(qid,)).fetchone()
    with db: stats.record(guild,num,row["requester"],r,proxy)
