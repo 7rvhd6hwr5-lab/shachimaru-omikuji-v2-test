@@ -1,0 +1,198 @@
+"""Persistent Discord views; legacy command callbacks remain available."""
+import asyncio, logging
+import discord
+from panel_core import PanelCore
+from replay_guard import ReplayGuard
+from panel_marker import panel_content
+from replay_service import ReplayService
+from image_worker import render_image
+from result_image import render_result
+import json
+from datetime import datetime, timezone
+
+class Panels:
+ def __init__(self,bot,store,licenses,queue,delivery,drain,character,stats,db):
+  self.bot,self.store,self.licenses,self.queue,self.delivery,self.drain,self.character,self.stats,self.db=bot,store,licenses,queue,delivery,drain,character,stats,db
+  self.replay=ReplayService(db,licenses.active); self.guard=ReplayGuard(db); self.core=PanelCore(store,licenses); self.locks={}; self.tasks=set()
+ def text(self,g,k):
+  accepting,approval=self.core.settings(g); rows=self.queue.waiting(g)
+  active=self.queue.db.execute("SELECT subject FROM v2_queue WHERE guild=? AND state='active'",(g,)).fetchone()
+  if k=='history': return '📜 **おみくじ記録帳**\n過去の運勢・戦績を確認できます。'
+  return ('⛩️ **おみくじ処**' if k=='draw' else '⚙️ **おみくじ管理本部**')+f'\n受付：{"受付中" if accepting else "停止中"} / 承認制：{"ON" if approval else "OFF"}\n待機：{len(rows)}件 / 承認待ち：{sum(r["state"]=="pending" for r in rows)}件\n抽選中：{active[0] if active else "なし"}\nキャラクター：{self.character(g)}'
+ def view(self,k):
+  v=discord.ui.View(timeout=None)
+  options={'draw':[('おみくじを引く','request'),('待機状況','waiting'),('申請取消','cancel')],'admin':[('先頭承認','first'),('一括承認','all'),('受付停止・再開','accepting'),('認証制切替','approval'),('待機列管理','legacy_admin'),('拡張管理','legacy_extension'),('投稿予約解除','release')],'history':[('自分の履歴','own'),('最新の抽選','latest'),('履歴検索','search'),('履歴画像を公開','replay'),('自分の戦績','stats'),('サーバー戦績','server')]}[k]
+  for label,a in options:
+   b=discord.ui.Button(label=label,custom_id=f'v26:{k}:{a}')
+   async def cb(i,action=a): await self.action(i,k,action)
+   b.callback=cb; v.add_item(b)
+  return v
+ def register(self):
+  for k in ('draw','admin','history'): self.bot.add_view(self.view(k))
+ async def ensure(self,g,move_draw=False):
+  async with self.locks.setdefault(g,asyncio.Lock()):
+   for k in ('draw','admin','history'):
+    if not self.licenses.active(g): return
+    row=self.store.get(g,k)
+    if not row: continue
+    ch=await self.bot.fetch_channel(row[0]); old=self.core.panel(g,k); msg=None
+    if ch.guild.id!=g: raise ValueError('guild mismatch')
+    if old and old[0]==ch.id:
+     try: msg=await ch.fetch_message(old[1])
+     except discord.NotFound: pass
+    if msg and msg.author.id!=self.bot.user.id: raise ValueError('foreign message')
+    if not self.licenses.active(g): return
+    if msg is None or (k=='draw' and move_draw) or self.guard.pending(g,"panel",f"{k}:{ch.id}:{old[1] if old else 0}"):
+     previous=msg
+     key=f"{k}:{ch.id}:{old[1] if old else 0}"
+     fresh=self.guard.reserve(g,"panel",key)
+     marker,created=self.guard.pending(g,"panel",key)
+     if not marker: raise RuntimeError("旧投稿予約：管理者確認が必要")
+     if fresh:
+      msg=await ch.send(self.text(g,k)+'\n'+marker,view=self.view(k),allowed_mentions=discord.AllowedMentions.none())
+     else:
+      found=await self.find_replay(g,ch.id,marker,created)
+      if found is None: raise RuntimeError("投稿結果不明：管理者確認が必要")
+      msg=await ch.fetch_message(found)
+     if msg.author.id!=self.bot.user.id or not self.licenses.active(g): raise PermissionError('panel ownership or license')
+     self.core.bind(g,k,ch.id,msg.id)
+     self.guard.clear(g,"panel",key)
+     if previous is not None:
+      try: await previous.delete()
+      except discord.NotFound: pass
+    elif msg.content!=panel_content(self.text(g,k),msg.content): await msg.edit(content=panel_content(self.text(g,k),msg.content),view=self.view(k),allowed_mentions=discord.AllowedMentions.none())
+ def start(self,g,ch):
+  async def run():
+   try: await self.drain(g,ch); await self.ensure(g)
+   except Exception: logging.exception('v26 drain')
+  t=asyncio.create_task(run()); self.tasks.add(t); t.add_done_callback(self.tasks.discard)
+ async def find_replay(self,g,c,marker,created):
+  ch=await self.bot.fetch_channel(c)
+  if ch.guild.id!=g: raise PermissionError('guild mismatch')
+  async for msg in ch.history(limit=None,after=datetime.fromtimestamp(created-5,timezone.utc)):
+   if msg.author.id==self.bot.user.id and msg.content.endswith('\n'+marker): return msg.id
+  return None
+ async def action(self,i,k,a):
+  g=i.guild_id
+  async def reply(s): await i.response.send_message(s,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+  if not i.guild or not i.message or not self.core.allowed(g,k,i.channel_id,i.message.id,i.user.id,i.guild.owner_id,[r.id for r in getattr(i.user,'roles',[])]): return await reply('操作権限がありません。')
+  if a=='request':
+   accepting,approval=self.core.settings(g)
+   if not accepting: return await reply('受付停止中です。')
+   isadmin=self.licenses.is_admin(i.user.id,g,i.guild.owner_id,[r.id for r in i.user.roles])
+   try: q=self.queue.submit(g,i.user.id,i.user.display_name,None if isadmin else 1)
+   except ValueError: return await reply('同時申請上限です。')
+   if not approval: self.delivery.approve(g,q,i.channel_id)
+   await reply(f'申請 #{q}'+('：承認待ち' if approval else '：受付完了'))
+   if not approval: self.start(g,i.channel)
+  elif a=='waiting':
+   rows=self.queue.waiting(g); own=[str(n+1) for n,r in enumerate(rows) if r['requester']==i.user.id]
+   return await reply(f'待機 {len(rows)}件 / 自分の順番：'+(','.join(own) or 'なし')+'\n'+'\n'.join(f"#{r['id']} {r['subject']} {r['state']}" for r in rows[:5]))
+  elif a=='cancel':
+   rows=[r for r in self.queue.waiting(g) if r['requester']==i.user.id]
+   if len(rows)!=1: return await reply('対象が複数またはありません。番号指定の /申請取消 を利用してください。')
+   self.queue.cancel(g,rows[0]['id'],i.user.id); await reply('取消しました。')
+  elif a in ('first','all'):
+   row=self.store.get(g,'draw'); ch=self.bot.get_channel(row[0]) if row else None
+   if not ch: return await reply('投稿先がありません。')
+   pending=[r for r in self.queue.waiting(g) if r['state']=='pending']
+   if not pending: return await reply('承認待ちなし')
+   n=self.delivery.approve(g,pending[0]['id'] if a=='first' else None,ch.id); await reply(f'{n}件承認'); self.start(g,ch)
+  elif a=='accepting': self.core.toggle(g,a); await reply('受付設定を変更しました。')
+  elif a=='approval':
+   view=discord.ui.View(timeout=60); b=discord.ui.Button(label='変更する',style=discord.ButtonStyle.danger); actor=i.user.id; before=self.core.settings(g)[1]
+   async def confirm(j):
+    if j.user.id!=actor or j.guild_id!=g or not self.licenses.is_admin(actor,g,j.guild.owner_id,[r.id for r in j.user.roles]) or self.core.settings(g)[1]!=before: return await j.response.send_message('操作期限切れまたは権限なし',ephemeral=True)
+    self.core.toggle(g,'approval'); await j.response.edit_message(content='変更しました。既存の承認待ちは維持します。',view=None); await self.ensure(g)
+   b.callback=confirm; view.add_item(b); return await i.response.send_message('承認制を変更しますか？',view=view,ephemeral=True)
+  elif a in ('legacy_admin','legacy_extension'):
+   command=self.bot.tree.get_command('管理画面' if a=='legacy_admin' else '拡張管理')
+   if command is None: return await reply('管理機能が利用できません。')
+   return await command.callback(i)
+  elif a=='release':
+   panel=self
+   class Release(discord.ui.Modal,title='投稿予約解除'):
+    kind=discord.ui.TextInput(label='対象（draw / history / admin）',max_length=7)
+    confirmation=discord.ui.TextInput(label='解除 と入力',max_length=2)
+    async def on_submit(self,j):
+     def authorized():
+      return j.guild_id==g and j.user.id==i.user.id and panel.core.allowed(g,'admin',i.channel_id,i.message.id,j.user.id,j.guild.owner_id,[r.id for r in j.user.roles])
+     if not authorized() or self.confirmation.value!='解除': return await j.response.send_message('権限または確認が不足しています。',ephemeral=True)
+     await j.response.defer(ephemeral=True)
+     try:
+      async with panel.locks.setdefault(g,asyncio.Lock()):
+       k=self.kind.value
+       if k not in ('draw','history','admin'): raise ValueError('invalid kind')
+       row=panel.store.get(g,k); old=panel.core.panel(g,k)
+       if not row: raise ValueError('channel missing')
+       c=row[0]; key=f'{k}:{c}:{old[1] if old else 0}'
+       released=await panel.guard.release(g,'panel',key,authorized,lambda marker,created:panel.find_replay(g,c,marker,created),True)
+      await j.followup.send('予約解除済み。手動修復を実行してください。' if released else '対象予約なし',ephemeral=True)
+     except Exception: await j.followup.send('解除できません。既存投稿・権限・通信状態を確認してください。',ephemeral=True)
+   return await i.response.send_modal(Release())
+  elif a=='replay':
+   panel=self
+   class Replay(discord.ui.Modal,title='履歴画像を公開'):
+    number=discord.ui.TextInput(label='抽選番号',max_length=18)
+    async def on_submit(self,j):
+     if j.guild_id!=g or j.user.id!=i.user.id or not panel.licenses.active(g): return await j.response.send_message('権限なし',ephemeral=True)
+     await j.response.defer(ephemeral=True)
+     try:
+      d=int(self.number.value); row=panel.store.get(g,'history')
+      if not row: raise ValueError('履歴チャンネルなし')
+      ch=await panel.bot.fetch_channel(row[0])
+      if ch.guild.id!=g: raise PermissionError('guild mismatch')
+      async def send(r,marker):
+       png=await render_image(render_result,json.loads(r[2]),r[1],r[0])
+       try:
+        if not panel.licenses.active(g): raise PermissionError('inactive')
+        if not HistorySearch(panel.db).search(g,j.user.id,admin=panel.licenses.is_admin(j.user.id,g,j.guild.owner_id,[x.id for x in j.user.roles]),draw=d): raise PermissionError('権限なし')
+        msg=await ch.send(f'おみくじ 結果 #{d}\n'+marker,file=discord.File(png,filename='omikuji.png'),allowed_mentions=discord.AllowedMentions.none()); return msg.id
+       finally: png.close()
+      from history_search import HistorySearch
+      m=await panel.replay.publish(g,j.user.id,d,ch.id,panel.licenses.is_admin(j.user.id,g,j.guild.owner_id,[x.id for x in j.user.roles]),send,lambda c,k,t:panel.find_replay(g,c,k,t))
+      await j.followup.send(f'公開済み：https://discord.com/channels/{g}/{ch.id}/{m}',ephemeral=True)
+     except Exception: await j.followup.send('公開できません。権限・番号・投稿状態を確認してください。',ephemeral=True)
+   return await i.response.send_modal(Replay())
+  elif a=='search':
+   from history_search import HistorySearch
+   panel=self
+   class Search(discord.ui.Modal,title='履歴検索'):
+    name=discord.ui.TextInput(label='名前（部分一致）',required=False,max_length=100)
+    number=discord.ui.TextInput(label='抽選番号',required=False,max_length=18)
+    rank=discord.ui.TextInput(label='吉凶（内部区分）',required=False,max_length=30)
+    period=discord.ui.TextInput(label='期間（日数：7、30など）',required=False,max_length=4)
+    async def on_submit(self,j):
+     if j.user.id!=i.user.id or j.guild_id!=g or not panel.licenses.active(g): return await j.response.send_message('権限なし',ephemeral=True)
+     try: number=int(self.number.value) if self.number.value else None
+     except ValueError: return await j.response.send_message('番号が不正です',ephemeral=True)
+     from datetime import datetime,timedelta,timezone
+     try:
+      days=int(self.period.value) if self.period.value else None
+      if days is not None and not 1<=days<=3650: raise ValueError()
+     except ValueError: return await j.response.send_message('期間が不正です',ephemeral=True)
+     start=(datetime.now(timezone.utc)-timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S') if days else None
+     filters=dict(name=self.name.value or None,draw=number,rank=self.rank.value or None,start=start)
+     page=0
+     def authorized(x): return x.guild_id==g and x.user.id==i.user.id and panel.licenses.active(g)
+     def rows(x): return HistorySearch(panel.db).search(g,x.user.id,admin=panel.licenses.is_admin(x.user.id,g,x.guild.owner_id,[r.id for r in x.user.roles]),page=page,**filters)
+     def content(rr): return ('\n'.join(f'#{r[0]} {r[1]} {json.loads(r[2])["rank"]}' for r in rr) or '履歴なし')[:1850]+f'\nページ {page+1}'
+     view=discord.ui.View(timeout=300)
+     for label,delta in [('前へ',-1),('次へ',1)]:
+      button=discord.ui.Button(label=label)
+      async def turn(x,step=delta):
+       nonlocal page
+       if not authorized(x): return await x.response.send_message('権限なし',ephemeral=True)
+       old=page; page=max(0,page+step); rr=rows(x)
+       if not rr and page>old: page=old; rr=rows(x)
+       await x.response.edit_message(content=content(rr),view=view,allowed_mentions=discord.AllowedMentions.none())
+      button.callback=turn; view.add_item(button)
+     await j.response.send_message(content(rows(j)),view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+   return await i.response.send_modal(Search())
+  elif a in ('own','latest'):
+   from history_search import HistorySearch
+   rows=HistorySearch(self.db).search(g,i.user.id,latest=a=='latest')
+   return await reply('\n'.join(f'#{r[0]} {r[1]} {json.loads(r[2])["rank"]}' for r in rows) or '履歴なし')
+  elif a in ('stats','server'): return await reply(self.stats.format(g,f'discord:{i.user.id}') if a=='stats' else self.stats.format(g))
+  else: return await reply('未対応操作')
+  await self.ensure(g)

@@ -146,20 +146,32 @@ async def drain(guild, channel=None, recovery_only=False):
     if not licenses.active(guild):
      png.close(); return
     filename=f'result_{num}.png'
-    e=discord.Embed(title='御神籤 結果')
+    e=discord.Embed(title='おみくじ 結果')
     e.set_image(url=f'attachment://{filename}')
     await msg.edit(content=None,embed=e,view=Result(num),attachments=[discord.File(png,filename=filename)],allowed_mentions=discord.AllowedMentions.none())
    proxy=queue.db.execute("SELECT proxy_id,member FROM v2_proxy_links WHERE queue_id=?",(qid,)).fetchone()
    with db: stats.record(guild,num,row["requester"],r,proxy)
    queue.finish(guild,qid)
+   if globals().get("runtime") is not None:
+    try: await runtime.result(guild,num,target.id,msg.id)
+    except Exception: logging.exception("v26 result maintenance")
    if recovery_only: return
 @bot.tree.command(name='おみくじ',description='抽選を申請する')
 @discord.app_commands.guild_only()
 async def request(i:discord.Interaction):
  if not licenses.active(i.guild_id): return await i.response.send_message('未認証または期限切れです。',ephemeral=True)
+ accepting,approval=runtime.panels.core.settings(i.guild_id)
+ if not accepting: return await i.response.send_message('受付停止中です。',ephemeral=True)
  try: qid=queue.submit(i.guild_id,i.user.id,i.user.display_name,None if admin(i) else 1)
  except ValueError: return await i.response.send_message('同時申請上限です。',ephemeral=True)
- await i.response.send_message(f'抽選申請 #{qid}：管理者の承認待ちです。',allowed_mentions=discord.AllowedMentions.none())
+ if not approval:
+  row=runtime.store.get(i.guild_id,'draw')
+  if row:
+   delivery.approve(i.guild_id,qid,row[0])
+   runtime.panels.start(i.guild_id,bot.get_channel(row[0]))
+  else:
+   await i.response.send_message(f'抽選申請 #{qid}：投稿先未設定のため承認待ちです。',ephemeral=True); return
+ await i.response.send_message(f'抽選申請 #{qid}：'+('管理者の承認待ちです。' if approval else '受付完了'),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 @bot.tree.command(name='待機状況',description='抽選待機列を確認する')
 @discord.app_commands.guild_only()
 async def waiting(i:discord.Interaction):
@@ -170,9 +182,12 @@ async def waiting(i:discord.Interaction):
 @discord.app_commands.guild_only()
 async def approve_queue(i:discord.Interaction,番号:int=0):
  if not admin(i) or not licenses.active(i.guild_id): return await i.response.send_message('権限または認証がありません。',ephemeral=True)
- n=delivery.approve(i.guild_id,番号 or None,i.channel_id)
+ row=runtime.store.get(i.guild_id,'draw')
+ target=bot.get_channel(row[0]) if row else i.channel
+ if target is None: return await i.response.send_message('投稿先がありません。',ephemeral=True)
+ n=delivery.approve(i.guild_id,番号 or None,target.id)
  await i.response.send_message(f'{n}件承認。確定済み抽選も再開します。',ephemeral=True)
- try: await drain(i.guild_id,i.channel)
+ try: await drain(i.guild_id,target)
  except Exception: logging.exception('queue drain'); await i.followup.send('抽選中断。再度抽選承認を実行してください。',ephemeral=True)
 @bot.tree.command(name='抽選復旧',description='管理者専用：確定済み抽選を再開（再抽選なし）')
 @discord.app_commands.guild_only()
@@ -217,6 +232,7 @@ async def authorize(i:discord.Interaction, 日数:int=0):
  except ValueError as e: return await i.response.send_message(str(e),ephemeral=True)
  licenses.authorize(i.user.id,i.guild_id,expires)
  await i.response.send_message('認証しました。',ephemeral=True)
+ await runtime.recovery.tick(i.guild_id,manual=True)
 @bot.tree.command(name='キャラクター',description='キャラクターを設定')
 @discord.app_commands.guild_only()
 async def set_character(i:discord.Interaction, 名前:str):
@@ -238,7 +254,13 @@ async def on_ready():
   if not licenses.active(g.id): continue
   try: await vault(g)
   except Exception: logging.exception('vault setup')
-  asyncio.create_task(recover(g.id))
+ await runtime.ready()
+@bot.event
+async def on_guild_channel_delete(channel):
+ g=channel.guild.id
+ if licenses.active(g) and runtime.store.repair(g) in ('channel','full') and any((row:=runtime.store.get(g,k)) and row[0]==channel.id for k in ('category','draw','admin','history')):
+  runtime.recovery.reset(g,'repair')
+  await runtime.recovery.tick(g)
 @bot.event
 async def on_guild_join(g):
  if not licenses.active(g.id): return
@@ -269,4 +291,9 @@ from backup_panel import install as install_backup
 install_backup(bot,ROOT,licenses.owner_id)
 from lending_panel import install as install_lending
 install_lending(bot,licenses)
-if __name__=='__main__': bot.run(os.environ['DISCORD_TOKEN'])
+from v26_runtime import Runtime
+runtime=Runtime(bot,db,licenses,queue,delivery,drain,character,stats)
+if __name__=='__main__':
+ try: bot.run(os.environ['DISCORD_TOKEN'])
+ finally:
+  for connection in (db,queue.db,licenses.db): connection.close()

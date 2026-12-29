@@ -23,7 +23,7 @@ def is_final(message, guild, qid, draw_id, bot_id):
     if any(getattr(e.footer, 'text', None) == marker for e in message.embeds):
         return True
     return (f'header:{draw_id}' in _ids(message) and
-            any((e.title or '').startswith('御神籤 ') for e in message.embeds))
+            any((e.title or '').startswith(('おみくじ ', '御神籤 ')) for e in message.embeds))
 
 
 def matches_delivery(message, guild, qid, draw_id, bot_id):

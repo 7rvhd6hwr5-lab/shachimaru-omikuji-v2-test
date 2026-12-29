@@ -1,0 +1,37 @@
+"""Transport-independent lifecycle. Adapter must verify actual Discord permissions."""
+import asyncio
+from channel_store import DEFAULTS
+class ChannelManager:
+ def __init__(self,store,licenses,adapter):
+  self.store,self.licenses,self.adapter=store,licenses,adapter
+  self.locks={}
+ def lock(self,guild): return self.locks.setdefault(guild,asyncio.Lock())
+ async def ensure(self,guild,manual=False):
+  async with self.lock(guild):
+   if not self.licenses.active(guild): return
+   if not manual and self.store.repair(guild) not in ('channel','full'): return
+   await self.adapter.diagnose(guild)
+   parent=None
+   for kind in DEFAULTS:
+    if not self.licenses.active(guild): return
+    row=self.store.get(guild,kind)
+    channel=await self.adapter.lookup(guild,row[0],kind) if row else None
+    if channel is None:
+     if row and not row[1]: raise RuntimeError('manually registered channel missing')
+     channel=await self.adapter.create(guild,kind,self.store.name(guild,kind),parent)
+     self.store.bind(guild,kind,channel,True)
+    if not self.licenses.active(guild): return
+    if not row or row[1]: await self.adapter.secure(guild,channel,kind)
+    if kind=='category': parent=channel
+ async def suspend_cleanup(self,guild):
+  async with self.lock(guild):
+   for kind in reversed(tuple(DEFAULTS)):
+    if self.licenses.active(guild): return
+    row=self.store.get(guild,kind)
+    if not row or not row[1]: continue
+    channel=await self.adapter.lookup(guild,row[0],kind)
+    if channel is not None:
+     if kind=='category' and await self.adapter.has_children(guild,channel): continue
+     if self.licenses.active(guild): return
+     await self.adapter.delete(guild,channel,kind)
+    self.store.forget(guild,kind,row[0])
