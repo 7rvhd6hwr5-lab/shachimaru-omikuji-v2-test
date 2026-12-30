@@ -51,7 +51,9 @@ class Panels:
     try:
      if not self.licenses.active(g): return
      row=self.store.get(g,k)
-     if not row: continue
+     if not row:
+      if k=='admin': raise RuntimeError('admin channel not registered')
+      continue
      ch=await self.bot.fetch_channel(row[0]); old=self.core.panel(g,k); msg=None
      if ch.guild.id!=g: raise ValueError('guild mismatch')
      if old and old[0]==ch.id:
@@ -59,7 +61,13 @@ class Panels:
       except discord.NotFound: pass
      if msg and msg.author.id!=self.bot.user.id: raise ValueError('foreign message')
      if not self.licenses.active(g): return
-     if k=='admin' and ch.permissions_for(ch.guild.default_role).view_channel: raise PermissionError('admin channel is public')
+     if k=='admin':
+      if ch.permissions_for(ch.guild.default_role).view_channel: raise PermissionError('admin channel is public')
+      license_row=self.licenses.get(g)
+      allowed={ch.guild.me.id,self.licenses.owner_id,ch.guild.owner_id}
+      if license_row and license_row[2]: allowed.add(int(license_row[2]))
+      if any(target.id not in allowed and overwrite.view_channel is True for target,overwrite in ch.overwrites.items()):
+       raise PermissionError('admin channel has unexpected view grants')
      content=self.text(g,k); view=self.view(k,g)
      if msg is None or (k=='draw' and move_draw) or self.guard.pending(g,"panel",f"{k}:{ch.id}:{old[1] if old else 0}"):
       previous=msg

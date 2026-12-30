@@ -43,6 +43,8 @@ class DiscordChannels:
   obj=await self.bot.fetch_channel(c); ow=self.overwrites(g,k)
   if obj.overwrites!=ow: await obj.edit(overwrites=ow)
   actual=await self.bot.fetch_channel(c)
+  if k=='admin' and actual.permissions_for(actual.guild.default_role).view_channel:
+   raise PermissionError('admin channel is public')
   logging.info("channel repair guild=%s kind=%s everyone_view=%s",g,k,actual.permissions_for(actual.guild.default_role).view_channel)
  async def has_children(self,g,c):
   return any(getattr(x,'category_id',None)==c for x in await self.guild(g).fetch_channels())
