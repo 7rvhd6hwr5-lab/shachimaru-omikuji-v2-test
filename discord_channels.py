@@ -31,26 +31,35 @@ class DiscordChannels:
    if role and role!=guild.default_role: ow[role]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=False)
    owner=guild.get_member(self.licenses.owner_id)
    if owner and owner!=guild.me: ow[owner]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=False)
+  # Discord only permits overwrites for permissions held by the bot.
+  # Optional restrictions must not prevent creation on another guild.
+  held=guild.me.guild_permissions
+  for target,overwrite in ow.items():
+   for key,value in list(overwrite):
+    if value is not None and not getattr(held,key,False):
+     setattr(overwrite,key,None)
+     logging.info('optional overwrite omitted guild=%s kind=%s permission=%s',g,k,key)
   return ow
  async def create(self,g,k,n,p):
   guild=self.guild(g)
   if not self.licenses.active(g): raise PermissionError('inactive')
+  await self.diagnose(g)
   if k=='category': obj=await guild.create_category(n,overwrites=self.overwrites(g,k))
   else:
    parent=guild.get_channel(p) or await self.bot.fetch_channel(p)
    if not isinstance(parent,discord.CategoryChannel) or parent.guild.id!=g: raise ValueError('parent mismatch')
    ow=self.overwrites(g,k)
-   if k=='admin':
-    effective=parent.permissions_for(guild.me)
-    required=('manage_channels','manage_roles','view_channel','send_messages','embed_links','attach_files','read_message_history')
-    missing=[key for key in required if not getattr(effective,key,False)]
-    if missing: raise PermissionError('admin category effective permissions missing: '+','.join(missing))
-    logging.info('admin create: private overwrites targets=%s',len(ow))
+   effective=parent.permissions_for(guild.me)
+   required=('manage_channels','manage_roles','view_channel','send_messages','embed_links','attach_files','read_message_history')
+   missing=[key for key in required if not getattr(effective,key,False)]
+   if missing: raise PermissionError('category effective permissions missing: '+','.join(missing))
+   logging.info('channel create guild=%s kind=%s overwrites targets=%s',g,k,len(ow))
    obj=await guild.create_text_channel(n,category=parent,overwrites=ow)
   return obj.id
  async def secure(self,g,c,k):
   if not self.licenses.active(g): raise PermissionError('inactive')
   if await self.lookup(g,c,k) is None: raise RuntimeError('missing channel')
+  await self.diagnose(g)
   obj=await self.bot.fetch_channel(c); ow=self.overwrites(g,k)
   if obj.overwrites!=ow: await obj.edit(overwrites=ow)
   actual=await self.bot.fetch_channel(c)
