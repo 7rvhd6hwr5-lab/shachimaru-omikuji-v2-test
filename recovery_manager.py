@@ -8,7 +8,7 @@ class RecoveryManager:
     def __init__(self, db, licenses, channels, panels, messages, recover, clock=time.time):
         self.db, self.licenses, self.channels, self.panels = db, licenses, channels, panels
         self.messages, self.recover, self.clock = messages, recover, clock
-        self.locks = {}; self.task = None
+        self.locks = {}; self.task = None; self.previous_active = {}
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS v26_repair (guild INTEGER, job TEXT, failures INTEGER NOT NULL, due REAL NOT NULL, PRIMARY KEY(guild,job))')
     def state(self, g, job):
@@ -34,7 +34,12 @@ class RecoveryManager:
         return True
     async def tick(self,g,manual=False):
         async with self.locks.setdefault(g,asyncio.Lock()):
-            if not self.licenses.active(g):
+            active = self.licenses.active(g)
+            previous = self.previous_active.get(g)
+            self.previous_active[g] = active
+            if active and (previous is False or self.state(g,'suspend') != (0,0)):
+                for job in ('repair','panels','suspend','draw','cleanup','reconcile'): self.reset(g,job)
+            if not active:
                 await self.run_job(g,'suspend',lambda:self.channels.suspend_cleanup(g),manual,60)
                 return
             self.reset(g,'suspend')
@@ -49,6 +54,14 @@ class RecoveryManager:
             if getattr(self,'reconcile',None): await self.run_job(g,'reconcile',lambda:self.reconcile(g),manual,60)
             await self.run_job(g,'cleanup',lambda:self.messages.cleanup(g),manual,60)
             if self.licenses.active(g): await self.run_job(g,'draw',lambda:self.recover(g),manual,60)
+    async def remote_repair(self,g,actor):
+        self.licenses.require_owner(actor)
+        async with self.locks.setdefault(g,asyncio.Lock()):
+            if not self.licenses.active(g): raise PermissionError('認証無効')
+            self.reset(g,'suspend')
+            channels=await self.run_job(g,'repair',lambda:self.channels.ensure(g,manual=True),True,600)
+            panels=await self.run_job(g,'panels',lambda:self.panels.ensure(g,strict=True),True,600) if self.licenses.active(g) else False
+            return channels,panels
     def start(self,guild_ids):
         if self.task and not self.task.done(): return self.task
         async def loop():

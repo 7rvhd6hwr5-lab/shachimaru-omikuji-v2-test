@@ -43,6 +43,7 @@ class Runtime:
    if ch.permissions_for(ch.guild.default_role).view_channel or ch.overwrites!=expected: return
    await ch.send(f'おみくじ：自動処理停止 ({job})。管理者による確認が必要です。',allowed_mentions=discord.AllowedMentions.none())
   self.recovery.notify=notify
+  bot.omikuji_runtime=self
  async def ready(self):
   if not getattr(self,'registered',False):
    self.panels.register(); self.registered=True

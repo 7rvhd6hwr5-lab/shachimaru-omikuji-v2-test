@@ -33,13 +33,19 @@ class ChannelManager:
    if failed: raise RuntimeError('one or more channels failed')
  async def suspend_cleanup(self,guild):
   async with self.lock(guild):
+   failed=False
    for kind in reversed(tuple(DEFAULTS)):
     if self.licenses.active(guild): return
     row=self.store.get(guild,kind)
     if not row or not row[1]: continue
-    channel=await self.adapter.lookup(guild,row[0],kind)
-    if channel is not None:
-     if kind=='category' and await self.adapter.has_children(guild,channel): continue
-     if self.licenses.active(guild): return
-     await self.adapter.delete(guild,channel,kind)
-    self.store.forget(guild,kind,row[0])
+    try:
+     channel=await self.adapter.lookup(guild,row[0],kind)
+     if channel is not None:
+      if kind=='category' and await self.adapter.has_children(guild,channel): continue
+      if self.licenses.active(guild): return
+      await self.adapter.delete(guild,channel,kind)
+     if not self.licenses.active(guild): self.store.forget(guild,kind,row[0])
+    except Exception:
+     failed=True
+     logging.exception('suspend cleanup failed guild=%s kind=%s; registry retained',guild,kind)
+   if failed: raise RuntimeError('one or more cleanup operations failed')

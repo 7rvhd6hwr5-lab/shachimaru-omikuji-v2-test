@@ -48,7 +48,7 @@ class LendingActions:
 def install(bot, licenses):
     import discord
     actions = LendingActions(licenses, bot.get_guild)
-    labels = {'audit':'操作履歴','list':'貸出先一覧','status':'認証状況','authorize':'新規・再認証','extend':'期限延長','role':'管理ロール指定','suspend':'遠隔停止','resume':'貸出再開'}
+    labels = {'audit':'操作履歴','list':'貸出先一覧','status':'認証状況','authorize':'新規・再認証','extend':'期限延長','role':'管理ロール指定','suspend':'遠隔停止','resume':'貸出再開','diagnose':'遠隔診断','repair':'遠隔修復'}
     def describe(row):
         if row is None: return '未登録'
         guild, expires, enabled, role = row
@@ -67,6 +67,26 @@ def install(bot, licenses):
                 return await i.response.send_message('Bot所有者専用です。', ephemeral=True)
             try:
                 if self.action == 'suspend' and self.value.value != '停止': raise ValueError('停止の確認が必要です。')
+                if self.action in ('diagnose','repair'):
+                    raw=self.guild.value
+                    if not raw.isascii() or not raw.isdecimal() or not 0<int(raw)<2**63: raise ValueError('invalid guild')
+                    g=int(raw); runtime=bot.omikuji_runtime
+                    await i.response.defer(ephemeral=True,thinking=True)
+                    if self.action=='repair':
+                        if not licenses.active(g):
+                            return await i.followup.send('認証無効：先に貸出再開してください。',ephemeral=True)
+                        c,p=await runtime.recovery.remote_repair(g,i.user.id)
+                        return await i.followup.send(f'チャンネル修復: {c} / パネル修復: {p}',ephemeral=True)
+                    lines=[describe((str(g),*licenses.get(g)) if licenses.get(g) else None)]
+                    try: await runtime.channels.adapter.diagnose(g); lines.append('基本権限: OK')
+                    except Exception: lines.append('基本権限不足またはBot未参加')
+                    for k in ('category','draw','history','admin'):
+                        row=runtime.store.get(g,k)
+                        try: status='取得成功' if row and await runtime.channels.adapter.lookup(g,row[0],k) else '未登録または不存在'
+                        except discord.Forbidden as exc: status=f'アクセス拒否 ({exc.code})・登録維持'
+                        except Exception: status='取得失敗・登録維持'
+                        lines.append(f'{k}: {status}')
+                    return await i.followup.send('\n'.join(lines),ephemeral=True)
                 result = actions.execute(i.user.id,self.action,self.guild.value,self.value.value)
                 msg = describe(result)
             except (ValueError, PermissionError, OverflowError): msg = '操作できません。ID・期限・認証状態を確認してください。'
