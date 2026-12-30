@@ -18,6 +18,7 @@ delivery=DeliveryStore(queue.db)
 with db:
  db.execute("CREATE TABLE IF NOT EXISTS v2_draw_links(queue_id INTEGER PRIMARY KEY, draw_id INTEGER NOT NULL)")
 from fortune_rules import choose_rank, display_rank, SPECIAL
+def character_label(key): return "らべあ" if key=="熊B" else key
 from header_store import header as render_header
 from license_store import LicenseStore
 from pathlib import Path
@@ -42,7 +43,7 @@ def draw(guild, forced=None, request_row=None):
  return content.draw(char,extensions.names(guild,char),forced,recent)
 
 def header(r):
- return render_header(r,{'シャチ':'シャチ丸'}.get(r.get('character','シャチ'),r.get('character','シャチ')))
+ return render_header(r,{'シャチ':'シャチ丸','熊B':'らべあ'}.get(r.get('character','シャチ'),r.get('character','シャチ')))
 intents=discord.Intents.default()
 intents.members=bool(os.getenv('BACKUP_KEY') and os.getenv('BACKUP_CHANNEL_ID'))
 bot=commands.Bot(command_prefix='!',intents=intents); locks={}; vaultlocks={}; pending=set()
@@ -147,6 +148,7 @@ async def drain(guild, channel=None, recovery_only=False):
      png.close(); return
     filename=f'result_{num}.png'
     e=discord.Embed(title='おみくじ 結果')
+    if r.get('character')=='熊B': e.description='らべあのお告げ'
     e.set_image(url=f'attachment://{filename}')
     await msg.edit(content=None,embed=e,view=Result(num),attachments=[discord.File(png,filename=filename)],allowed_mentions=discord.AllowedMentions.none())
    proxy=queue.db.execute("SELECT proxy_id,member FROM v2_proxy_links WHERE queue_id=?",(qid,)).fetchone()
@@ -233,13 +235,22 @@ async def authorize(i:discord.Interaction, 日数:int=0):
  licenses.authorize(i.user.id,i.guild_id,expires)
  await i.response.send_message('認証しました。',ephemeral=True)
  await runtime.recovery.tick(i.guild_id,manual=True)
+async def character_options(i:discord.Interaction,current:str):
+ return [discord.app_commands.Choice(name=character_label(c),value=c) for c in SPECIAL
+         if current in c or current in character_label(c)]
+
 @bot.tree.command(name='キャラクター',description='キャラクターを設定')
 @discord.app_commands.guild_only()
+@discord.app_commands.describe(名前='シャチ・魔王・熊A・らべあ')
+@discord.app_commands.autocomplete(名前=character_options)
 async def set_character(i:discord.Interaction, 名前:str):
  if not admin(i): return await i.response.send_message('管理者専用です。',ephemeral=True)
- if 名前 not in SPECIAL: return await i.response.send_message('シャチ・魔王・熊A・熊Bから指定してください。',ephemeral=True)
+ 名前=名前.strip()
+ if 名前=='らべあ': 名前='熊B'
+ if 名前 not in SPECIAL: return await i.response.send_message('シャチ・魔王・熊A・らべあから指定してください。',ephemeral=True)
  with db: db.execute('INSERT OR REPLACE INTO v2_settings VALUES (?,?)',(i.guild_id,名前))
- await i.response.send_message('設定しました。',ephemeral=True)
+ await i.response.send_message(f'{character_label(名前)}に設定しました。',ephemeral=True)
+
 async def recover(guild):
  try: await drain(guild)
  except Exception: logging.exception("自動復旧停止 guild=%s",guild)

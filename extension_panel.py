@@ -3,6 +3,7 @@ from image_worker import render_image
 from animation import select as select_animation
 import asyncio,json,discord
 from fortune_rules import SPECIAL,RANKS
+def character_label(key): return "らべあ" if key=="熊B" else key
 from fortune_content import result_text
 
 def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats):
@@ -81,11 +82,11 @@ def install(bot,db,store,queue,admin,licenses,character,draw,header,vault,stats)
    rows=db.execute("SELECT d.id,coalesce(s.status,'未生成') FROM draws d LEFT JOIN v2_header_status s ON s.guild=d.guild AND s.draw_id=d.id WHERE d.guild=? ORDER BY d.id DESC LIMIT 25",(i.guild_id,)).fetchall()
    await i.response.send_message('\n'.join(f'#{r[0]} {r[1]}' for r in rows) or 'なし',ephemeral=True)
   async def char(self,i):
-   v=discord.ui.View(timeout=120); s=discord.ui.Select(options=[discord.SelectOption(label=c,value=c) for c in SPECIAL])
+   v=discord.ui.View(timeout=120); s=discord.ui.Select(options=[discord.SelectOption(label=character_label(c),value=c) for c in SPECIAL])
    async def cb(j):
     if not await self.interaction_check(j): return
     with db: db.execute('INSERT OR REPLACE INTO v2_settings VALUES (?,?)',(j.guild_id,s.values[0]))
-    await j.response.edit_message(content='設定しました',view=None)
+    await j.response.edit_message(content=f'{character_label(s.values[0])}に設定しました',view=None)
    s.callback=cb; v.add_item(s); await i.response.send_message('キャラクター選択',view=v,ephemeral=True)
   async def rename(self,i):
    async def run(j,a,b,c): store.rename(j.guild_id,character(j.guild_id),[a,b,c]); await j.response.send_message('変更しました',ephemeral=True)

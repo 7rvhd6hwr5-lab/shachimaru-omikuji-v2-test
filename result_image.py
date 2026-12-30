@@ -40,7 +40,7 @@ def render_result(r, name='', number=None, test=False):
         for j,line in enumerate(wrap(value,420,cached_font(32,True))):
             d.text((x+215,y+45+j*44),line,font=cached_font(32,True),fill=ink,anchor='mt')
     y+=45+44*max(len(wrap(r[k],420,cached_font(32,True))) for k in ('color','item'))+24
-    for label,value in [({'シャチ':'シャチ丸'}.get(r.get('character'),r.get('character','シャチ丸'))+'のお告げ',r['oracle'])]:
+    for label,value in [({'シャチ':'シャチ丸','熊B':'らべあ'}.get(r.get('character'),r.get('character','シャチ丸'))+'のお告げ',r['oracle'])]:
         center(label,y,32,red,True); y+=49
         for line in wrap(value,870,cached_font(38,True)):
             center(line,y,38,bold=True); y+=53
