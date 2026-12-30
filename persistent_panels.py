@@ -1,5 +1,5 @@
 """Persistent Discord views; legacy command callbacks remain available."""
-import asyncio, logging
+import asyncio, logging, time
 import discord
 from panel_core import PanelCore
 from replay_guard import ReplayGuard
@@ -46,43 +46,57 @@ class Panels:
   for k in ('draw','admin','history'): self.bot.add_view(self.view(k))
  async def ensure(self,g,move_draw=False):
   async with self.locks.setdefault(g,asyncio.Lock()):
+   failed=False
    for k in ('draw','admin','history'):
-    if not self.licenses.active(g): return
-    row=self.store.get(g,k)
-    if not row: continue
-    ch=await self.bot.fetch_channel(row[0]); old=self.core.panel(g,k); msg=None
-    if ch.guild.id!=g: raise ValueError('guild mismatch')
-    if old and old[0]==ch.id:
-     try: msg=await ch.fetch_message(old[1])
-     except discord.NotFound: pass
-    if msg and msg.author.id!=self.bot.user.id: raise ValueError('foreign message')
-    if not self.licenses.active(g): return
-    if msg is None or (k=='draw' and move_draw) or self.guard.pending(g,"panel",f"{k}:{ch.id}:{old[1] if old else 0}"):
-     previous=msg
-     key=f"{k}:{ch.id}:{old[1] if old else 0}"
-     fresh=self.guard.reserve(g,"panel",key)
-     marker,created=self.guard.pending(g,"panel",key)
-     if not marker: raise RuntimeError("旧投稿予約：管理者確認が必要")
-     if fresh:
-      msg=await ch.send(self.text(g,k)+'\n'+marker,view=self.view(k,g),allowed_mentions=discord.AllowedMentions.none())
-     else:
-      found=await self.find_replay(g,ch.id,marker,created)
-      if found is None: raise RuntimeError("投稿結果不明：管理者確認が必要")
-      msg=await ch.fetch_message(found)
-     if msg.author.id!=self.bot.user.id or not self.licenses.active(g): raise PermissionError('panel ownership or license')
-     self.core.bind(g,k,ch.id,msg.id)
-     self.guard.clear(g,"panel",key)
-     if previous is not None:
-      try: await previous.delete()
+    try:
+     if not self.licenses.active(g): return
+     row=self.store.get(g,k)
+     if not row: continue
+     ch=await self.bot.fetch_channel(row[0]); old=self.core.panel(g,k); msg=None
+     if ch.guild.id!=g: raise ValueError('guild mismatch')
+     if old and old[0]==ch.id:
+      try: msg=await ch.fetch_message(old[1])
       except discord.NotFound: pass
-    else:
-     view=self.view(k,g)
-     expected=[(b.custom_id,b.label,b.style) for b in (getattr(x,"item",x) for x in view.children)]
-     actual=[(getattr(b,'custom_id',None),getattr(b,'label',None),getattr(b,'style',None)) for r in msg.components for b in r.children]
-     if msg.content!=panel_content(self.text(g,k),msg.content) or actual!=expected: await msg.edit(content=panel_content(self.text(g,k),msg.content),view=view,allowed_mentions=discord.AllowedMentions.none())
-    if k=='draw' and not msg.pinned and self.licenses.active(g):
-     try: await msg.pin(reason='おみくじ操作パネル')
-     except discord.HTTPException: logging.warning('おみくじパネルのピン留め失敗 guild=%s',g,exc_info=True)
+     if msg and msg.author.id!=self.bot.user.id: raise ValueError('foreign message')
+     if not self.licenses.active(g): return
+     if k=='admin' and ch.permissions_for(ch.guild.default_role).view_channel: raise PermissionError('admin channel is public')
+     content=self.text(g,k); view=self.view(k,g)
+     if msg is None or (k=='draw' and move_draw) or self.guard.pending(g,"panel",f"{k}:{ch.id}:{old[1] if old else 0}"):
+      previous=msg
+      key=f"{k}:{ch.id}:{old[1] if old else 0}"
+      fresh=self.guard.reserve(g,"panel",key)
+      marker,created=self.guard.pending(g,"panel",key)
+      if not marker: raise RuntimeError("旧投稿予約：管理者確認が必要")
+      found=None
+      if not fresh:
+       found=await self.find_replay(g,ch.id,marker,created)
+       if found is None and time.time()-created<60: raise RuntimeError('投稿確認待ち')
+      if found is not None:
+       msg=await ch.fetch_message(found)
+      else:
+       if not self.licenses.active(g): return
+       try:
+        msg=await ch.send(content+'\n'+marker,view=view,allowed_mentions=discord.AllowedMentions.none())
+       except discord.HTTPException as exc:
+        if exc.status in (400,403,404): self.guard.clear(g,'panel',key)
+        raise
+      if msg.author.id!=self.bot.user.id or not self.licenses.active(g): raise PermissionError('panel ownership or license')
+      self.core.bind(g,k,ch.id,msg.id)
+      self.guard.clear(g,"panel",key)
+      if previous is not None and previous.id!=msg.id:
+       try: await previous.delete()
+       except discord.NotFound: pass
+     else:
+      expected=[(b.custom_id,b.label,b.style) for b in (getattr(x,"item",x) for x in view.children)]
+      actual=[(getattr(b,'custom_id',None),getattr(b,'label',None),getattr(b,'style',None)) for r in msg.components for b in r.children]
+      if msg.content!=panel_content(self.text(g,k),msg.content) or actual!=expected: await msg.edit(content=panel_content(self.text(g,k),msg.content),view=view,allowed_mentions=discord.AllowedMentions.none())
+     if k=='draw' and not msg.pinned and self.licenses.active(g):
+      try: await msg.pin(reason='おみくじ操作パネル')
+      except discord.HTTPException: logging.warning('おみくじパネルのピン留め失敗 guild=%s',g,exc_info=True)
+    except Exception:
+     logging.exception('panel repair failed guild=%s kind=%s',g,k)
+     failed=True
+   if failed: raise RuntimeError('one or more panels failed')
  def start(self,g,ch):
   async def run():
    try: await self.drain(g,ch); await self.ensure(g)

@@ -25,7 +25,7 @@ class RecoveryManager:
             failures+=1
             delay=max(self.DELAYS[failures-1],float(getattr(exc,'retry_after',0) or 0))
             with self.db: self.db.execute('INSERT OR REPLACE INTO v26_repair VALUES(?,?,?,?)',(g,job,failures,self.clock()+delay))
-            logging.warning('repair failed guild=%s job=%s attempt=%s',g,job,failures)
+            logging.exception('repair failed guild=%s job=%s attempt=%s',g,job,failures)
             if failures==3 and getattr(self,'notify',None):
                 try: await self.notify(g,job)
                 except Exception: logging.exception('repair notification failed')
@@ -41,8 +41,10 @@ class RecoveryManager:
             mode=self.channels.store.repair(g)
             async def repair():
                 if manual or mode in ('channel','full'): await self.channels.ensure(g,manual=manual)
-                if self.licenses.active(g) and (manual or mode in ('panel','channel','full')): await self.panels.ensure(g)
-            if manual or mode!='off': await self.run_job(g,'repair',repair,manual,600)
+            async def repair_panels():
+                if self.licenses.active(g): await self.panels.ensure(g)
+            if manual or mode in ('channel','full'): await self.run_job(g,'repair',repair,manual,600)
+            if manual or mode in ('panel','channel','full'): await self.run_job(g,'panels',repair_panels,manual,600)
             if not self.licenses.active(g): return
             if getattr(self,'reconcile',None): await self.run_job(g,'reconcile',lambda:self.reconcile(g),manual,60)
             await self.run_job(g,'cleanup',lambda:self.messages.cleanup(g),manual,60)
@@ -50,6 +52,9 @@ class RecoveryManager:
     def start(self,guild_ids):
         if self.task and not self.task.done(): return self.task
         async def loop():
+            for g in set(guild_ids()):
+                if self.licenses.active(g):
+                    self.reset(g,'repair'); self.reset(g,'panels')
             while True:
                 await asyncio.gather(*(self.tick(g) for g in set(guild_ids())),return_exceptions=True)
                 await asyncio.sleep(10)

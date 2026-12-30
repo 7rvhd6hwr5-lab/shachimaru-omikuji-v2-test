@@ -1,5 +1,6 @@
 """Discord transport; never adopt channels by name."""
 import discord
+import logging
 
 class DiscordChannels:
  def __init__(self,bot,licenses): self.bot,self.licenses=bot,licenses
@@ -18,8 +19,8 @@ class DiscordChannels:
   return obj.id
  def overwrites(self,g,k):
   guild=self.guild(g); private=k=='admin'
-  ow={guild.default_role:discord.PermissionOverwrite(view_channel=not private,send_messages=False,send_messages_in_threads=False,create_public_threads=False,create_private_threads=False),guild.me:discord.PermissionOverwrite(view_channel=True,send_messages=True,embed_links=True,attach_files=True,read_message_history=True,manage_messages=True)}
-  if k=='draw' and hasattr(discord.Permissions,'pin_messages'):
+  ow={guild.default_role:discord.PermissionOverwrite(view_channel=not private,read_message_history=not private,send_messages=False,send_messages_in_threads=False,create_public_threads=False,create_private_threads=False),guild.me:discord.PermissionOverwrite(view_channel=True,send_messages=True,embed_links=True,attach_files=True,read_message_history=True,manage_messages=guild.me.guild_permissions.manage_messages)}
+  if k=='draw' and getattr(guild.me.guild_permissions,'pin_messages',False):
    ow[guild.me].pin_messages=True
   if private:
    row=self.licenses.get(g); role=guild.get_role(int(row[2])) if row and row[2] else None
@@ -41,6 +42,8 @@ class DiscordChannels:
   if await self.lookup(g,c,k) is None: raise RuntimeError('missing channel')
   obj=await self.bot.fetch_channel(c); ow=self.overwrites(g,k)
   if obj.overwrites!=ow: await obj.edit(overwrites=ow)
+  actual=await self.bot.fetch_channel(c)
+  logging.info("channel repair guild=%s kind=%s everyone_view=%s",g,k,actual.permissions_for(actual.guild.default_role).view_channel)
  async def has_children(self,g,c):
   return any(getattr(x,'category_id',None)==c for x in await self.guild(g).fetch_channels())
  async def delete(self,g,c,k):
