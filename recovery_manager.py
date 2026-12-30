@@ -42,7 +42,7 @@ class RecoveryManager:
             async def repair():
                 if manual or mode in ('channel','full'): await self.channels.ensure(g,manual=manual)
             async def repair_panels():
-                if self.licenses.active(g): await self.panels.ensure(g)
+                if self.licenses.active(g): await self.panels.ensure(g,strict=True)
             if manual or mode in ('channel','full'): await self.run_job(g,'repair',repair,manual,600)
             if manual or mode in ('panel','channel','full'): await self.run_job(g,'panels',repair_panels,manual,600)
             if not self.licenses.active(g): return

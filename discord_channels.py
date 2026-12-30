@@ -23,6 +23,10 @@ class DiscordChannels:
   if k=='draw' and getattr(guild.me.guild_permissions,'pin_messages',False):
    ow[guild.me].pin_messages=True
   if private:
+   # Do not request unrelated thread permission changes on a private channel.
+   # Discord rejects overwrites for permissions the bot cannot manage.
+   ow[guild.default_role]=discord.PermissionOverwrite(view_channel=False,send_messages=False)
+   ow[guild.me]=discord.PermissionOverwrite(view_channel=True,send_messages=True,embed_links=True,attach_files=True,read_message_history=True)
    row=self.licenses.get(g); role=guild.get_role(int(row[2])) if row and row[2] else None
    if role and role!=guild.default_role: ow[role]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=False)
    owner=guild.get_member(self.licenses.owner_id)
@@ -35,7 +39,14 @@ class DiscordChannels:
   else:
    parent=guild.get_channel(p) or await self.bot.fetch_channel(p)
    if not isinstance(parent,discord.CategoryChannel) or parent.guild.id!=g: raise ValueError('parent mismatch')
-   obj=await guild.create_text_channel(n,category=parent,overwrites=self.overwrites(g,k))
+   ow=self.overwrites(g,k)
+   if k=='admin':
+    effective=parent.permissions_for(guild.me)
+    required=('manage_channels','manage_roles','view_channel','send_messages','embed_links','attach_files','read_message_history')
+    missing=[key for key in required if not getattr(effective,key,False)]
+    if missing: raise PermissionError('admin category effective permissions missing: '+','.join(missing))
+    logging.info('admin create: private overwrites targets=%s',len(ow))
+   obj=await guild.create_text_channel(n,category=parent,overwrites=ow)
   return obj.id
  async def secure(self,g,c,k):
   if not self.licenses.active(g): raise PermissionError('inactive')

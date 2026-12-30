@@ -44,7 +44,7 @@ class Panels:
  def register(self):
   self.bot.add_dynamic_items(self.QueueButton)
   for k in ('draw','admin','history'): self.bot.add_view(self.view(k))
- async def ensure(self,g,move_draw=False):
+ async def ensure(self,g,move_draw=False,strict=False):
   async with self.locks.setdefault(g,asyncio.Lock()):
    failed=False
    for k in ('draw','admin','history'):
@@ -110,7 +110,8 @@ class Panels:
     except Exception:
      logging.exception('panel repair failed guild=%s kind=%s',g,k)
      failed=True
-   if failed: raise RuntimeError('one or more panels failed')
+   if failed and strict: raise RuntimeError('one or more panels failed')
+   return not failed
  async def clean_pin_notice(self,ch,message_id):
   # Delete only the system notice for this bot's own panel, never user posts.
   try:
