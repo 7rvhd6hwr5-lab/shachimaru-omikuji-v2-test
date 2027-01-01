@@ -237,17 +237,17 @@ async def authorize(i:discord.Interaction, 日数:int=0):
  await runtime.recovery.tick(i.guild_id,manual=True)
 async def character_options(i:discord.Interaction,current:str):
  return [discord.app_commands.Choice(name=character_label(c),value=c) for c in SPECIAL
-         if current in c or current in character_label(c)]
+         if c != '熊A' and (current in c or current in character_label(c))]
 
 @bot.tree.command(name='キャラクター',description='キャラクターを設定')
 @discord.app_commands.guild_only()
-@discord.app_commands.describe(名前='シャチ・魔王・熊A・らべあ')
+@discord.app_commands.describe(名前='シャチ・魔王・らべあ')
 @discord.app_commands.autocomplete(名前=character_options)
 async def set_character(i:discord.Interaction, 名前:str):
  if not admin(i): return await i.response.send_message('管理者専用です。',ephemeral=True)
  名前=名前.strip()
  if 名前=='らべあ': 名前='熊B'
- if 名前 not in SPECIAL: return await i.response.send_message('シャチ・魔王・熊A・らべあから指定してください。',ephemeral=True)
+ if 名前 not in SPECIAL or 名前=='熊A': return await i.response.send_message('シャチ・魔王・らべあから指定してください。',ephemeral=True)
  with db: db.execute('INSERT OR REPLACE INTO v2_settings VALUES (?,?)',(i.guild_id,名前))
  await i.response.send_message(f'{character_label(名前)}に設定しました。',ephemeral=True)
 
