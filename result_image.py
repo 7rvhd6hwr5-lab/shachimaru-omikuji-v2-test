@@ -14,38 +14,49 @@ def render_result(r, name='', number=None, test=False):
     cached_font=_font_local.cache
     W=1024; ink='#25211e'; red='#b32620'; paper='#fffaf0'
     im=Image.new('RGB',(W,3000),paper); d=ImageDraw.Draw(im)
+    def fit(s, box, size, color=ink, bold=False, center=True):
+        s=str(s); x0,y0,x1,y1=box
+        while size>=1:
+            f=cached_font(size,bold)
+            l,t,r,b=d.textbbox((0,0),s,font=f)
+            if r-l<=x1-x0-2 and b-t<=y1-y0-2: break
+            size-=1
+        else: raise ValueError('text cannot fit')
+        x=(x0+x1-l-r)//2 if center else x0-l+1
+        y=(y0+y1-t-b)//2
+        bounds=d.textbbox((x,y),s,font=f)
+        assert bounds[0]>=x0 and bounds[1]>=y0 and bounds[2]<=x1 and bounds[3]<=y1
+        d.text((x,y),s,font=f,fill=color)
     def center(s,y,size,color=ink,bold=False):
-        f=cached_font(size,bold)
-        while d.textlength(str(s),font=f)>900 and size>12:
-            size-=2; f=cached_font(size,bold)
-        d.text((512,y),str(s),font=f,fill=color,anchor='mt')
+        fit(s,(62,y,962,y+size+8),size,color,bold)
     def wrap(s,width,f):
         lines=[]
         for paragraph in str(s).split('\n'):
             line=''
             for ch in paragraph:
-                if line and d.textlength(line+ch,font=f)>width: lines.append(line); line=''
+                l,t,r,b=d.textbbox((0,0),line+ch,font=f)
+                if line and r-l>width-4: lines.append(line); line=''
                 line+=ch
             lines.append(line)
         return lines
     center('おみくじ',52,58,bold=True)
     rank=visible_rank(r)
     if rank:
-        center(rank,145,110,red,True)
         d.rectangle((100,125,924,280),outline=red,width=4)
+        fit(rank,(124,141,900,264),110,red,True)
     center(('TEST / ' if test else '')+str(name)+('  /  #'+str(number) if number is not None else ''),300 if rank else 135,28)
     y=355 if rank else 190
     for label,n,desc in r['fields']:
-        d.text((75,y),label,font=cached_font(38,True),fill=ink)
-        d.text((600,y),'★'*n+'☆'*(5-n),font=cached_font(38),fill=red)
+        fit(label,(75,y,575,y+52),38,bold=True,center=False)
+        fit('★'*n+'☆'*(5-n),(600,y,949,y+52),38,red,center=False)
         y+=60
         for line in wrap(desc,870,cached_font(32)):
-            d.text((77,y),line,font=cached_font(32),fill=ink); y+=44
+            fit(line,(77,y,947,y+42),32,center=False); y+=44
         y+=12; d.line((70,y,954,y),fill=red,width=2); y+=20
     for x,label,value in [(65,'ラッキーカラー',r['color']),(525,'ラッキーアイテム',r['item'])]:
-        d.text((x+215,y),label,font=cached_font(28,True),fill=red,anchor='mt')
+        fit(label,(x,y,x+430,y+40),28,red,True)
         for j,line in enumerate(wrap(value,420,cached_font(32,True))):
-            d.text((x+215,y+45+j*44),line,font=cached_font(32,True),fill=ink,anchor='mt')
+            fit(line,(x,y+45+j*44,x+430,y+87+j*44),32,bold=True)
     y+=45+44*max(len(wrap(r[k],420,cached_font(32,True))) for k in ('color','item'))+24
     for label,value in [({'シャチ':'シャチ丸','熊B':'らべあ'}.get(r.get('character'),r.get('character','シャチ丸'))+'のお告げ',r['oracle'])]:
         center(label,y,32,red,True); y+=49

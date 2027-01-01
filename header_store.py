@@ -17,19 +17,27 @@ def header(r, character='シャチ丸', font_path=None):
     def load_font(sz):
         return _font_local.cache(path,index,sz)
     def put(s,x,y,w,h,size,center=False):
-        for sz in range(size,9,-1):
-            font=load_font(sz)
-            lines=[]
+        for sz in range(size,5,-1):
+            font=load_font(sz); lines=[]
+            def bounds(t): return d.textbbox((0,0),t,font=font)
             for p in str(s).split('\n'):
                 line=''
                 for c in p:
-                    if line and d.textlength(line+c,font=font)>w-4: lines.append(line); line=''
+                    l,t,r,b=bounds(line+c)
+                    if line and r-l>w-4: lines.append(line); line=''
                     line+=c
                 lines.append(line)
-            pitch=sz+5
-            if len(lines)*pitch<=h and all(d.textlength(l,font=font)<=w-4 for l in lines): break
+            boxes=[bounds(l) for l in lines]
+            heights=[max(sz,b-t) for l,t,r,b in boxes]
+            if sum(heights)+3*(len(lines)-1)<=h-2 and all(r-l<=w-4 for l,t,r,b in boxes): break
         else: raise ValueError('ヘッダーの文字が収まりません')
-        for i,l in enumerate(lines): d.text((x+w/2 if center else x+2,y+i*pitch),l,font=font,fill='black',anchor='mt' if center else 'lt')
+        yy=y+1
+        for line,(l,t,r,b),hh in zip(lines,boxes,heights):
+            xx=x+(w-(r-l))//2-l if center else x+2-l
+            dy=yy-t+(hh-(b-t))//2
+            bb=d.textbbox((xx,dy),line,font=font)
+            assert bb[0]>=x and bb[1]>=y and bb[2]<=x+w and bb[3]<=y+h
+            d.text((xx,dy),line,font=font,fill='black'); yy+=hh+3
     fields=r['fields']
     if [f[0] for f in fields]!=FIELDS: raise ValueError('運勢項目が不正です')
     rank=visible_rank(r)
