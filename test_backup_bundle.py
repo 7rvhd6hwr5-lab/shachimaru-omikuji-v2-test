@@ -7,6 +7,11 @@ class TestBundle(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    for n in NAMES:
     with sqlite3.connect(Path(tmp)/n) as c: c.execute('create table t(x)'); c.execute('insert into t values (42)')
+   with sqlite3.connect(Path(tmp)/NAMES[0]) as c:
+    c.execute('CREATE TABLE draws(id INTEGER PRIMARY KEY, guild INTEGER, result TEXT)')
+    c.execute('CREATE TABLE v2_draw_links(queue_id INTEGER PRIMARY KEY, draw_id INTEGER)')
+   with sqlite3.connect(Path(tmp)/NAMES[1]) as c:
+    c.execute('CREATE TABLE v2_queue(id INTEGER PRIMARY KEY, guild INTEGER, result TEXT, state TEXT)')
    b=Bundle(tmp,1,Fernet.generate_key()); data=b.snapshot(1)
    with self.assertRaises(PermissionError): b.snapshot(2)
    with self.assertRaises(PermissionError): b.restore(2,data)

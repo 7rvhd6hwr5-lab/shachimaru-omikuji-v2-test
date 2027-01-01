@@ -172,8 +172,11 @@ async def request(i:discord.Interaction):
    delivery.approve(i.guild_id,qid,row[0])
    runtime.panels.start(i.guild_id,bot.get_channel(row[0]))
   else:
-   await i.response.send_message(f'抽選申請 #{qid}：投稿先未設定のため承認待ちです。',ephemeral=True); return
+   await i.response.send_message(f'抽選申請 #{qid}：投稿先未設定のため承認待ちです。',ephemeral=True)
+   await runtime.panels.ensure(i.guild_id)
+   return
  await i.response.send_message(f'抽選申請 #{qid}：'+('管理者の承認待ちです。' if approval else '受付完了'),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+ await runtime.panels.ensure(i.guild_id)
 @bot.tree.command(name='待機状況',description='抽選待機列を確認する')
 @discord.app_commands.guild_only()
 async def waiting(i:discord.Interaction):
@@ -191,6 +194,7 @@ async def approve_queue(i:discord.Interaction,番号:int=0):
  await i.response.send_message(f'{n}件承認。確定済み抽選も再開します。',ephemeral=True)
  try: await drain(i.guild_id,target)
  except Exception: logging.exception('queue drain'); await i.followup.send('抽選中断。再度抽選承認を実行してください。',ephemeral=True)
+ finally: await runtime.panels.ensure(i.guild_id)
 @bot.tree.command(name='抽選復旧',description='管理者専用：確定済み抽選を再開（再抽選なし）')
 @discord.app_commands.guild_only()
 async def retry_draw(i:discord.Interaction):
@@ -205,18 +209,21 @@ async def retry_draw(i:discord.Interaction):
  except Exception:
   logging.exception('manual recovery')
   await i.followup.send('復旧停止。投稿先・閲覧権限を確認してください。送信結果不明の場合は再送しません。',ephemeral=True)
+ finally: await runtime.panels.ensure(i.guild_id)
 @bot.tree.command(name='申請取消',description='自分の未実行申請を取り消す')
 @discord.app_commands.guild_only()
 async def cancel_queue(i:discord.Interaction,番号:int):
  if not licenses.active(i.guild_id): return await i.response.send_message('未認証または期限切れです。',ephemeral=True)
  n=queue.cancel(i.guild_id,番号,i.user.id)
  await i.response.send_message('取消しました。' if n else '取消できません。',ephemeral=True)
+ if n: await runtime.panels.ensure(i.guild_id)
 @bot.tree.command(name='抽選却下',description='管理者専用：申請を却下する')
 @discord.app_commands.guild_only()
 async def reject_queue(i:discord.Interaction,番号:int):
  if not admin(i): return await i.response.send_message('管理者専用です。',ephemeral=True)
  n=queue.reject(i.guild_id,番号)
  await i.response.send_message('却下しました。' if n else '却下できません。',ephemeral=True)
+ if n: await runtime.panels.ensure(i.guild_id)
 @bot.tree.command(name='素材再出力',description='抽選番号からヘッダーを生成')
 @discord.app_commands.guild_only()
 async def reprint(i:discord.Interaction,番号:int): await export(i,番号)
@@ -237,17 +244,17 @@ async def authorize(i:discord.Interaction, 日数:int=0):
  await runtime.recovery.tick(i.guild_id,manual=True)
 async def character_options(i:discord.Interaction,current:str):
  return [discord.app_commands.Choice(name=character_label(c),value=c) for c in SPECIAL
-         if current in c or current in character_label(c)]
+         if c != '熊A' and (current in c or current in character_label(c))]
 
 @bot.tree.command(name='キャラクター',description='キャラクターを設定')
 @discord.app_commands.guild_only()
-@discord.app_commands.describe(名前='シャチ・魔王・熊A・らべあ')
+@discord.app_commands.describe(名前='シャチ・魔王・らべあ・なろ')
 @discord.app_commands.autocomplete(名前=character_options)
 async def set_character(i:discord.Interaction, 名前:str):
  if not admin(i): return await i.response.send_message('管理者専用です。',ephemeral=True)
  名前=名前.strip()
  if 名前=='らべあ': 名前='熊B'
- if 名前 not in SPECIAL: return await i.response.send_message('シャチ・魔王・熊A・らべあから指定してください。',ephemeral=True)
+ if 名前 not in SPECIAL or 名前=='熊A': return await i.response.send_message('シャチ・魔王・らべあ・なろから指定してください。',ephemeral=True)
  with db: db.execute('INSERT OR REPLACE INTO v2_settings VALUES (?,?)',(i.guild_id,名前))
  await i.response.send_message(f'{character_label(名前)}に設定しました。',ephemeral=True)
 
@@ -304,6 +311,8 @@ from lending_panel import install as install_lending
 install_lending(bot,licenses)
 from v26_runtime import Runtime
 runtime=Runtime(bot,db,licenses,queue,delivery,drain,character,stats)
+from owner_diagnostic_command import install as install_owner_diagnostic
+install_owner_diagnostic(bot,runtime,ROOT)
 if __name__=='__main__':
  try: bot.run(os.environ['DISCORD_TOKEN'])
  finally:

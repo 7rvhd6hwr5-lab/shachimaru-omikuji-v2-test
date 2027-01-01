@@ -1,12 +1,17 @@
+from display_rank import visible_rank
 from PIL import Image, ImageDraw, ImageFont
 from functools import lru_cache
+from threading import local
+_font_local = local()
 from io import BytesIO
 
 def font(size,bold=False):
     return ImageFont.truetype('/usr/share/fonts/opentype/noto/NotoSerifCJK-'+('Bold' if bold else 'Regular')+'.ttc',size,index=0)
 
 def render_result(r, name='', number=None, test=False):
-    cached_font=lru_cache(maxsize=32)(font)
+    if not hasattr(_font_local, "cache"):
+        _font_local.cache=lru_cache(maxsize=64)(font)
+    cached_font=_font_local.cache
     W=1024; ink='#25211e'; red='#b32620'; paper='#fffaf0'
     im=Image.new('RGB',(W,3000),paper); d=ImageDraw.Draw(im)
     def center(s,y,size,color=ink,bold=False):
@@ -24,10 +29,12 @@ def render_result(r, name='', number=None, test=False):
             lines.append(line)
         return lines
     center('おみくじ',52,58,bold=True)
-    center(r['rank'],145,110,red,True)
-    d.rectangle((100,125,924,280),outline=red,width=4)
-    center(('TEST / ' if test else '')+str(name)+('  /  #'+str(number) if number is not None else ''),300,28)
-    y=355
+    rank=visible_rank(r)
+    if rank:
+        center(rank,145,110,red,True)
+        d.rectangle((100,125,924,280),outline=red,width=4)
+    center(('TEST / ' if test else '')+str(name)+('  /  #'+str(number) if number is not None else ''),300 if rank else 135,28)
+    y=355 if rank else 190
     for label,n,desc in r['fields']:
         d.text((75,y),label,font=cached_font(38,True),fill=ink)
         d.text((600,y),'★'*n+'☆'*(5-n),font=cached_font(38),fill=red)
@@ -49,4 +56,4 @@ def render_result(r, name='', number=None, test=False):
         if line: center(line,y,28); y+=40
     if y+40>im.height: raise ValueError('result image too long')
     im=im.crop((0,0,W,y+40)); d=ImageDraw.Draw(im); d.rectangle((22,22,W-23,im.height-23),outline=red,width=5)
-    out=BytesIO(); im.save(out,'PNG',optimize=True); out.seek(0); return out
+    out=BytesIO(); im.save(out,'PNG',compress_level=3); out.seek(0); return out

@@ -11,6 +11,11 @@ class SnapshotConsistency(unittest.TestCase):
   for n in NAMES:
    with sqlite3.connect(self.root/n) as c:
     c.execute('pragma journal_mode=WAL'); c.execute('create table t(x)'); c.execute('insert into t values (1)')
+  with sqlite3.connect(self.root/NAMES[0]) as c:
+   c.execute('CREATE TABLE draws(id INTEGER PRIMARY KEY, guild INTEGER, result TEXT)')
+   c.execute('CREATE TABLE v2_draw_links(queue_id INTEGER PRIMARY KEY, draw_id INTEGER)')
+  with sqlite3.connect(self.root/NAMES[1]) as c:
+   c.execute('CREATE TABLE v2_queue(id INTEGER PRIMARY KEY, guild INTEGER, result TEXT, state TEXT)')
   self.b=Bundle(self.root,1,Fernet.generate_key())
  def test_all_writers_locked_before_first_copy(self):
   original=sqlite3.connect; checked=[]

@@ -2,6 +2,8 @@
 import asyncio, logging, time
 import discord
 from panel_core import PanelCore
+from panel_refresh import refresh_after_drain
+from panel_retry import retry_edit
 from replay_guard import ReplayGuard
 from replay_service import ReplayService
 from image_worker import render_image
@@ -95,13 +97,13 @@ class Panels:
        try: await previous.delete()
        except discord.NotFound: pass
       # Strip the recovery marker only after the durable binding.
-      await msg.edit(content=content,view=view,allowed_mentions=discord.AllowedMentions.none())
+      await retry_edit(lambda: msg.edit(content=content,view=view,allowed_mentions=discord.AllowedMentions.none()),active=lambda:self.licenses.active(g))
      else:
       expected=[(b.custom_id,b.label,b.style) for b in (getattr(x,"item",x) for x in view.children)]
       actual=[(getattr(b,'custom_id',None),getattr(b,'label',None),getattr(b,'style',None)) for r in msg.components for b in r.children]
       expected_rows=[[b.custom_id for b in (getattr(x,'item',x) for x in view.children) if b.row==n] for n in range(5)] if k=='draw' else None
       actual_rows=[[getattr(b,'custom_id',None) for b in r.children] for r in msg.components]
-      if msg.content!=content or actual!=expected or (expected_rows is not None and actual_rows!=[r for r in expected_rows if r]): await msg.edit(content=content,view=view,allowed_mentions=discord.AllowedMentions.none())
+      if msg.content!=content or actual!=expected or (expected_rows is not None and actual_rows!=[r for r in expected_rows if r]): await retry_edit(lambda: msg.edit(content=content,view=view,allowed_mentions=discord.AllowedMentions.none()),active=lambda:self.licenses.active(g))
      if k=='draw' and not msg.pinned and self.licenses.active(g):
       try: await msg.pin(reason='おみくじ操作パネル')
       except discord.HTTPException: logging.warning('おみくじパネルのピン留め失敗 guild=%s',g,exc_info=True)
@@ -125,7 +127,7 @@ class Panels:
   return False
  def start(self,g,ch):
   async def run():
-   try: await self.drain(g,ch); await self.ensure(g)
+   try: await refresh_after_drain(self.drain,self.ensure,g,ch)
    except Exception: logging.exception('v26 drain')
   t=asyncio.create_task(run()); self.tasks.add(t); t.add_done_callback(self.tasks.discard)
  async def find_replay(self,g,c,marker,created):

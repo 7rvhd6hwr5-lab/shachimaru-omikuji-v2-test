@@ -17,5 +17,5 @@ class Integration(unittest.TestCase):
    payload=json.loads(row['result']); rank=payload['rank']; self.assertTrue(h.record(10,n,s,'シャチ',rank,payload)); self.assertFalse(h.record(10,n,s,'シャチ',rank,payload)); self.assertEqual(h.stats(10)['total'],1); self.assertEqual(h.stats(20)['total'],0)
    self.assertEqual(headers.status(10,n),'未生成'); self.assertEqual(q.finish(10,n),1); self.assertIsNone(q.claim(10,lambda _: {})); l.suspend(1,10); self.assertFalse(l.active(10))
  def test_weights(self):
-  self.assertEqual(sum(WEIGHTS),100); self.assertEqual(WEIGHTS[-3:],(5,2,1)); self.assertEqual(display_rank('特殊3','シャチ'),'黄金鯱吉')
+  self.assertEqual(sum(WEIGHTS),200); self.assertEqual(WEIGHTS[-3:],(14,7,3)); self.assertEqual(display_rank('特殊3','シャチ'),'黄金鯱吉')
 if __name__=='__main__': unittest.main(verbosity=2)
