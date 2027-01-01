@@ -1,14 +1,21 @@
+from display_rank import visible_rank
 """Transparent header renderer and guild-scoped distribution state. Caller authorizes operations."""
 import io, os, math, sqlite3, json
 from functools import lru_cache
+from threading import local
+_font_local = local()
+def _font(path, index, sz):
+    return ImageFont.truetype(path,sz,index=index)
 from PIL import Image, ImageDraw, ImageFont
 FIELDS=['総合運','恋愛運','金運','仕事運','健康運','推し運','ガチャ運']
 def header(r, character='シャチ丸', font_path=None):
     im=Image.new('RGBA',(1125,480)); d=ImageDraw.Draw(im)
     path=font_path or os.getenv('FONT_PATH','/usr/local/share/fonts/MochiyPopOne-Regular.ttf')
-    @lru_cache(maxsize=32)
+    if not hasattr(_font_local, "cache"):
+        _font_local.cache=lru_cache(maxsize=64)(_font)
+    index=int(os.getenv("FONT_INDEX","0"))
     def load_font(sz):
-        return ImageFont.truetype(path,sz,index=int(os.getenv('FONT_INDEX','0')))
+        return _font_local.cache(path,index,sz)
     def put(s,x,y,w,h,size,center=False):
         for sz in range(size,9,-1):
             font=load_font(sz)
@@ -25,7 +32,8 @@ def header(r, character='シャチ丸', font_path=None):
         for i,l in enumerate(lines): d.text((x+w/2 if center else x+2,y+i*pitch),l,font=font,fill='black',anchor='mt' if center else 'lt')
     fields=r['fields']
     if [f[0] for f in fields]!=FIELDS: raise ValueError('運勢項目が不正です')
-    put(r['rank'],338,15,449,55,36,True)
+    rank=visible_rank(r)
+    if rank: put(rank,338,15,449,55,36,True)
     for i,(label,n,msg) in enumerate(fields):
         if not isinstance(n,int) or not 0<=n<=5: raise ValueError('星数が不正です')
         x=18 if i<5 else 825; y=90+(i if i<5 else i-5)*73
